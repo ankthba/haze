@@ -140,6 +140,12 @@ enum DailyBrief {
               last.date > now else { return nil }
         let from = Fmt.hour(first.date, timezone: timezone)
         let to = Fmt.hour(last.date, timezone: timezone)
+        // One qualifying hour is a moment, not a window: "from 1 PM to 1 PM"
+        // is what a range with identical ends reads like, and it shipped.
+        guard first.date != last.date else {
+            return voice.pick("UV runs very high around \(from).",
+                              whimsy: "The sun is out in force around \(from), so find some shade.")
+        }
         return voice.pick("UV runs very high from \(from) to \(to).",
                           whimsy: "The sun is out in force from \(from) to \(to), so find some shade.")
     }

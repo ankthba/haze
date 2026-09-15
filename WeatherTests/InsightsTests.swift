@@ -278,3 +278,89 @@ struct FormatterTests {
         #expect(Fmt.uvLabel(12) == "Extreme")
     }
 }
+
+// MARK: - UV window
+
+/// A UV window of one hour used to print "from 1 PM to 1 PM", a range whose
+/// ends are the same time. It reached the App Store, and it is the kind of
+/// wording nobody reads back until a screenshot puts it in front of them.
+@Suite("UV window wording")
+struct UVWindowTests {
+    private let zone = TimeZone(identifier: "America/Phoenix")!
+
+    private func hour(_ date: Date, uv: Double) -> HourPoint {
+        HourPoint(date: date, temperature: 99, apparentTemperature: 99, code: 0,
+                  isDay: true, precipitationProbability: 0, precipitation: 0,
+                  windSpeed: 4, windDirection: 180, humidity: 15, uvIndex: uv)
+    }
+
+    /// Noon local on a fixed day, so the test never straddles midnight.
+    private func noon() -> Date {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = zone
+        return cal.date(from: DateComponents(year: 2026, month: 9, day: 15,
+                                             hour: 12, minute: 0))!
+    }
+
+    private func bundle(uvHours: [Double]) -> WeatherBundle {
+        let start = noon()
+        let hours = uvHours.enumerated().map { i, uv in
+            hour(start.addingTimeInterval(Double(i + 1) * 3600), uv: uv)
+        }
+        let current = CurrentWeather(
+            date: start, temperature: 99, apparentTemperature: 99, code: 0,
+            isDay: true, humidity: 15, precipitation: 0, cloudCover: 5,
+            pressure: 1010, windSpeed: 4, windGust: 8, windDirection: 180,
+            uvIndex: 9, visibility: 16000, dewPoint: 45)
+        let day = DayForecast(
+            date: start, code: 0, tempMax: 100, tempMin: 86, apparentMax: 100,
+            apparentMin: 86, sunrise: nil, sunset: nil, uvIndexMax: 10,
+            precipitationSum: 0, precipitationProbabilityMax: 0,
+            windSpeedMax: 8, windGustMax: 12, windDirectionDominant: 180)
+        return WeatherBundle(
+            place: Place(name: "Phoenix", admin1: "Arizona", country: "United States",
+                         countryCode: "US", latitude: 33.45, longitude: -112.07,
+                         timezone: "America/Phoenix"),
+            timezone: zone, current: current, hourly: hours, daily: [day],
+            airQuality: nil, fetchedAt: start)
+    }
+
+    /// Formatted the way the app formats it: `Fmt.hour` separates the number
+    /// from AM/PM with a narrow no-break space, not a plain one, so a literal
+    /// "1 PM" in a test matches nothing and passes vacuously.
+    private func label(_ hoursAfterNoon: Int) -> String {
+        Fmt.hour(noon().addingTimeInterval(Double(hoursAfterNoon) * 3600), timezone: zone)
+    }
+
+    @Test("A single strong hour reads as a moment, not a range")
+    func singleHour() {
+        // uvHours[0] is 1 PM, so the one strong hour here is 2 PM.
+        let brief = DailyBrief.compose(bundle: bundle(uvHours: [3, 9, 3]),
+                                       nowcast: nil, now: noon())
+        let two = label(2)
+        #expect(!brief.contains("from \(two) to \(two)"))
+        #expect(brief.contains("around \(two)"))
+    }
+
+    @Test("A real window still reads as a range")
+    func realWindow() {
+        let brief = DailyBrief.compose(bundle: bundle(uvHours: [9, 9, 9]),
+                                       nowcast: nil, now: noon())
+        #expect(brief.contains("from \(label(1)) to \(label(3))"))
+    }
+
+    @Test("No range ever prints the same hour on both sides")
+    func neverDegenerate() {
+        for count in 1...6 {
+            for voice in [Voice.editorial, Voice.whimsical] {
+                let uv = Array(repeating: 9.0, count: count)
+                let brief = DailyBrief.compose(bundle: bundle(uvHours: uv),
+                                               nowcast: nil, voice: voice, now: noon())
+                for h in 1...6 {
+                    let t = label(h)
+                    #expect(!brief.contains("from \(t) to \(t)"))
+                }
+            }
+        }
+    }
+}
