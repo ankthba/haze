@@ -130,21 +130,34 @@ nonisolated struct WeatherBundle: Codable {
     /// that has aged past `currentFreshness`, the forecast for the current
     /// hour instead, which is both the better estimate and the number the
     /// hourly strip is already showing.
-    var current: CurrentWeather {
-        guard isCurrentStale, let hour = hourNearestNow else { return fetchedCurrent }
+    ///
+    /// Callers that already know what moment they are describing should use
+    /// `currentReading(at:)` instead. This convenience reads the wall clock,
+    /// and anything built on it is therefore non-deterministic: the daily
+    /// brief's tests, which stamp a bundle at a fixed hour and pass their own
+    /// `now`, were silently comparing against the real time of day and
+    /// started failing when the suite ran at a different hour.
+    var current: CurrentWeather { currentReading(at: Date()) }
+
+    /// The reading as of `now`, with no hidden clock.
+    func currentReading(at now: Date) -> CurrentWeather {
+        guard isCurrentStale(at: now), let hour = hourNearestNow(now) else {
+            return fetchedCurrent
+        }
         return fetchedCurrent.advanced(to: hour)
     }
 
     /// True when the fetched reading is too old to stand as "now".
-    var isCurrentStale: Bool {
-        Date().timeIntervalSince(fetchedAt) > Self.currentFreshness
+    var isCurrentStale: Bool { isCurrentStale(at: Date()) }
+
+    func isCurrentStale(at now: Date) -> Bool {
+        now.timeIntervalSince(fetchedAt) > Self.currentFreshness
     }
 
-    /// The forecast hour bracketing the wall clock. Nil when the series does
-    /// not reach the present at all (a bundle old enough that its hours have
-    /// run out), in which case there is nothing better than what was fetched.
-    private var hourNearestNow: HourPoint? {
-        let now = Date()
+    /// The forecast hour bracketing `now`. Nil when the series does not reach
+    /// that moment at all (a bundle old enough that its hours have run out),
+    /// in which case there is nothing better than what was fetched.
+    private func hourNearestNow(_ now: Date) -> HourPoint? {
         guard let nearest = hourly.min(by: {
             abs($0.date.timeIntervalSince(now)) < abs($1.date.timeIntervalSince(now))
         }), abs(nearest.date.timeIntervalSince(now)) < 90 * 60 else { return nil }

@@ -110,8 +110,8 @@ enum DailyBrief {
             snowSentence(bundle: bundle, usesFahrenheit: usesFahrenheit, voice: voice),
             uvSentence(bundle: bundle, now: now, timezone: tz, voice: voice),
             windSentence(bundle: bundle, now: now, voice: voice),
-            muggySentence(bundle: bundle, usesFahrenheit: usesFahrenheit, voice: voice),
-            yesterdaySentence(bundle: bundle, voice: voice),
+            muggySentence(bundle: bundle, usesFahrenheit: usesFahrenheit, now: now, voice: voice),
+            yesterdaySentence(bundle: bundle, now: now, voice: voice),
             weekendSentence(bundle: bundle, now: now, timezone: tz, voice: voice),
         ]
         return candidates.compactMap { $0 }.prefix(3).joined(separator: " ")
@@ -152,8 +152,8 @@ enum DailyBrief {
 
     /// "Muggy out, dew point near 70°."
     private static func muggySentence(bundle: WeatherBundle, usesFahrenheit: Bool,
-                                      voice: Voice) -> String? {
-        guard let dew = bundle.current.dewPoint else { return nil }
+                                      now: Date, voice: Voice) -> String? {
+        guard let dew = bundle.currentReading(at: now).dewPoint else { return nil }
         let threshold: Double = usesFahrenheit ? 67 : 19.5
         guard dew >= threshold else { return nil }
         return voice.pick("Muggy out, dew point near \(Fmt.tempDegree(dew)).",
@@ -197,7 +197,7 @@ enum DailyBrief {
                                     now: Date,
                                     timezone: TimeZone,
                                     voice: Voice) -> String? {
-        let condition = bundle.current.condition
+        let condition = bundle.currentReading(at: now).condition
         let opening = openingPhrase(for: condition, voice: voice)
 
         // Imminent rain outranks the hourly outlook.
@@ -239,7 +239,7 @@ enum DailyBrief {
         // ahead. The warmest *remaining* hour must actually reach it, or an
         // evening brief claims 84° is coming at 10 PM.
         if let today = bundle.today,
-           bundle.current.temperature < today.tempMax - 2,
+           bundle.currentReading(at: now).temperature < today.tempMax - 2,
            let peakHour = todays.max(by: { $0.temperature < $1.temperature }),
            peakHour.temperature >= today.tempMax - 1 {
             let high = Fmt.tempDegree(today.tempMax)
@@ -287,11 +287,11 @@ enum DailyBrief {
 
     private static func windSentence(bundle: WeatherBundle, now: Date, voice: Voice) -> String? {
         // Only when wind is actually a character in today's story.
-        let gust = bundle.current.windGust
-        let speed = bundle.current.windSpeed
+        let gust = bundle.currentReading(at: now).windGust
+        let speed = bundle.currentReading(at: now).windSpeed
         guard let today = bundle.today else { return nil }
         if gust >= max(2 * speed, 25), gust >= 25 {
-            let from = compassPhrase(bundle.current.windDirection)
+            let from = compassPhrase(bundle.currentReading(at: now).windDirection)
             return voice.pick("Gusts to \(Fmt.speed(gust)) out of the \(from).",
                               whimsy: "Gusts to \(Fmt.speed(gust)) out of the \(from), enough to rearrange your hair.")
         }
@@ -303,11 +303,11 @@ enum DailyBrief {
         return nil
     }
 
-    private static func yesterdaySentence(bundle: WeatherBundle, voice: Voice) -> String? {
+    private static func yesterdaySentence(bundle: WeatherBundle, now: Date, voice: Voice) -> String? {
         guard let yesterday = bundle.yesterday else { return nil }
         // Prefer the like-for-like hour; fall back to highs.
         if let then = yesterday.sameHourTemperature {
-            let delta = Int((bundle.current.temperature - then).rounded())
+            let delta = Int((bundle.currentReading(at: now).temperature - then).rounded())
             guard abs(delta) >= 2 else {
                 return voice.pick("About the same as this time yesterday.",
                                   whimsy: "Yesterday all over again.")
@@ -316,7 +316,7 @@ enum DailyBrief {
             return voice.pick("\(gap) than this time yesterday.",
                               whimsy: "\(gap) than yesterday managed at this hour.")
         }
-        let delta = Int(((bundle.today?.tempMax ?? bundle.current.temperature) - yesterday.high).rounded())
+        let delta = Int(((bundle.today?.tempMax ?? bundle.currentReading(at: now).temperature) - yesterday.high).rounded())
         guard abs(delta) >= 3 else { return nil }
         let gap = "\(degreeWord(abs(delta))) \(delta > 0 ? "warmer" : "cooler")"
         return voice.pick("\(gap) than yesterday at its peak.",
