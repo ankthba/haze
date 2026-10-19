@@ -118,6 +118,10 @@ nonisolated struct WeatherBundle: Codable {
     /// outside the US, and inside it whenever no nearby station answered.
     /// Optional so cache entries written before observations decode cleanly.
     var observation: StationObservation?
+    /// The unit the temperatures were fetched in. Only the dew point a stale
+    /// reading recomputes needs it (see `CurrentWeather.advanced`). Nil in
+    /// cache entries written before it was recorded.
+    var temperatureUnit: TemperatureUnit?
 
     var attributionLine: String { (source ?? .classic).attributionLine }
 
@@ -144,7 +148,8 @@ nonisolated struct WeatherBundle: Codable {
         guard isCurrentStale(at: now), let hour = hourNearestNow(now) else {
             return fetchedCurrent
         }
-        return fetchedCurrent.advanced(to: hour)
+        return fetchedCurrent.advanced(to: hour,
+                                       usesFahrenheit: temperatureUnit.map { $0 == .fahrenheit })
     }
 
     /// True when the fetched reading is too old to stand as "now".
@@ -178,7 +183,16 @@ nonisolated struct WeatherBundle: Codable {
         return Array(hourly[start...].prefix(24))
     }
 
-    var today: DayForecast? { daily.first }
+    /// The forecast day the place is living in now. Normally the first; a
+    /// page fetched before midnight and still up after it has moved on to the
+    /// second, and the high, the low and the sun times must move with it.
+    var today: DayForecast? { today(at: Date()) }
+
+    func today(at now: Date) -> DayForecast? {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timezone
+        return daily.first { calendar.isDate($0.date, inSameDayAs: now) } ?? daily.first
+    }
 
     /// Spelled out rather than synthesised: the stored reading is private, so
     /// the memberwise init would have taken `fetchedCurrent:` and every caller
@@ -200,6 +214,7 @@ nonisolated struct WeatherBundle: Codable {
         case place, timezone, hourly, daily, airQuality, fetchedAt
         case fetchedCurrent = "current"
         case minutely, yesterday, alerts, source, sourceNotice, observation
+        case temperatureUnit
     }
 
     /// The forecast is shown the moment it lands; air quality, the nearest
@@ -246,6 +261,7 @@ nonisolated struct WeatherBundle: Codable {
         enriched.source = source
         enriched.sourceNotice = sourceNotice
         enriched.observation = trusted ?? observation
+        enriched.temperatureUnit = self.temperatureUnit ?? temperatureUnit
         return enriched
     }
 
@@ -280,11 +296,14 @@ nonisolated struct CurrentWeather: Codable {
     /// This reading moved forward onto a forecast hour, for when the fetch has
     /// aged out (see `WeatherBundle.current`). Everything the hour measures
     /// comes from the hour; pressure and gust, which it doesn't carry, are
-    /// left as fetched because both drift slowly. The dew point is recomputed
-    /// from the hour's own temperature and humidity rather than carried over,
-    /// since a stale dew point beside a fresh temperature is exactly the kind
-    /// of disagreement this is meant to end.
-    func advanced(to hour: HourPoint) -> CurrentWeather {
+    /// left as fetched because both drift slowly. The dew point is the
+    /// hour's own, or recomputed from the hour's temperature and humidity when
+    /// it has none, never carried over: a stale dew point beside a fresh
+    /// temperature is exactly the kind of disagreement this is meant to end.
+    ///
+    /// `usesFahrenheit` is the unit the bundle was fetched in, nil when the
+    /// bundle predates recording it.
+    func advanced(to hour: HourPoint, usesFahrenheit: Bool? = nil) -> CurrentWeather {
         CurrentWeather(
             date: hour.date,
             temperature: hour.temperature,
@@ -300,19 +319,41 @@ nonisolated struct CurrentWeather: Codable {
             windDirection: hour.windDirection,
             uvIndex: hour.uvIndex,
             visibility: hour.visibility ?? visibility,
-            dewPoint: Self.dewPoint(temperature: hour.temperature,
-                                    humidity: hour.humidity)
+            dewPoint: hour.dewPoint ?? recomputedDewPoint(for: hour, usesFahrenheit: usesFahrenheit)
         )
+    }
+
+    /// The hour's dew point from its own temperature and humidity, for an
+    /// hour that carries none of its own (a cache entry from before the field,
+    /// a WeatherNext series with a gap in the column). The unit is the one
+    /// thing the formula needs that the hour cannot say. It used to be read
+    /// off the app-wide setting, a main-actor global consulted from a model
+    /// that is not on the main actor, and at its process default in a
+    /// background launch; the bundle now says which unit it was fetched in.
+    /// A bundle that does not (one cached before it did) is read from this
+    /// reading instead: its own dew point sits beside its own temperature in
+    /// the same unit, and the unit that reproduces it is the one in use.
+    /// With neither there is nothing to go on, and the hour is left without
+    /// a dew point rather than given a guessed one.
+    private func recomputedDewPoint(for hour: HourPoint, usesFahrenheit: Bool?) -> Double? {
+        let fahrenheit: Bool
+        if let usesFahrenheit {
+            fahrenheit = usesFahrenheit
+        } else if let dewPoint {
+            let asFahrenheit = Self.dewPoint(temperature: temperature, humidity: humidity, usesFahrenheit: true)
+            let asCelsius = Self.dewPoint(temperature: temperature, humidity: humidity, usesFahrenheit: false)
+            fahrenheit = abs(asFahrenheit - dewPoint) <= abs(asCelsius - dewPoint)
+        } else {
+            return nil
+        }
+        return Self.dewPoint(temperature: hour.temperature, humidity: hour.humidity,
+                             usesFahrenheit: fahrenheit)
     }
 
     /// Magnus-Tetens, in whichever unit the temperature arrived in. The
     /// coefficients are defined in Celsius, so a Fahrenheit reading is
     /// converted in and back out.
-    static func dewPoint(temperature: Double, humidity: Double) -> Double {
-        // Above 100 °C the input is certainly Fahrenheit; below it, ambiguous
-        // temperatures are equally valid in either, so the caller's unit is
-        // inferred from the app-wide setting instead of guessed here.
-        let usesFahrenheit = Fmt.temperatureUnitIsFahrenheit
+    static func dewPoint(temperature: Double, humidity: Double, usesFahrenheit: Bool) -> Double {
         let celsius = usesFahrenheit ? (temperature - 32) * 5 / 9 : temperature
         let rh = min(max(humidity, 1), 100)
         let a = 17.625, b = 243.04
@@ -367,6 +408,8 @@ nonisolated struct HourPoint: Identifiable, Codable {
     var cloudCoverHigh: Double?
     /// Metres; same source as the current-conditions visibility.
     var visibility: Double?
+    /// The model's dew point for the hour, in the temperature's unit.
+    var dewPoint: Double?
 
     var condition: WeatherCondition { WeatherCondition(code: code, isDay: isDay) }
 }
@@ -397,7 +440,13 @@ nonisolated struct DayForecast: Identifiable, Codable {
 /// One 15-minute precipitation step from the nowcast model — the resolution
 /// behind "rain starting around 3:40".
 nonisolated struct MinutePoint: Codable, Identifiable {
+    /// The length of one step.
+    static let step: TimeInterval = 15 * 60
+
     var id: Date { date }
+    /// The start of the step: it covers [date, date + 15 min). Open-Meteo
+    /// stamps the step by its end, and the parse moves it back (see
+    /// WeatherService.minutePoints).
     let date: Date
     /// Precipitation over the step, in the request's precipitation unit.
     let precipitation: Double
@@ -422,6 +471,11 @@ nonisolated struct WeatherAlert: Codable, Identifiable, Equatable {
     let instruction: String?
     let ends: Date?
     let source: String         // "NWS Norman OK"
+    /// The earlier messages this one updates or extends, as the NWS lists
+    /// them. An update arrives under a new id, so these are what tell the
+    /// background check it has already announced this alert. Optional so
+    /// cache entries from before the field decode.
+    var references: [String]? = nil
 
     /// Warnings and watches outrank advisories visually.
     var isUrgent: Bool {

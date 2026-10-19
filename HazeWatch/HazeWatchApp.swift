@@ -9,10 +9,16 @@
 //
 
 import SwiftUI
+import WidgetKit
 
 @main
 struct HazeWatchApp: App {
-    init() { WatchFonts.register() }
+    init() {
+        WatchFonts.register()
+        // The phone sends its records over WatchConnectivity; this files them
+        // into the watch's own App Group as they arrive.
+        WatchReceiver.shared.activate()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -20,17 +26,28 @@ struct HazeWatchApp: App {
                 WatchWeatherView()
             }
         }
+        // Woken in the background when the phone has sent something: stay up
+        // long enough for it to land, so the complications update too.
+        .backgroundTask(.watchConnectivity) {
+            await WatchReceiver.shared.receivePending()
+        }
     }
 }
 
 struct WatchWeatherView: View {
     @State private var snapshot: WatchSnapshot?
     @State private var failed = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ScrollView {
             if let snapshot {
-                content(snapshot)
+                // Re-read every minute by the phone app's own "now" rule, so a
+                // record an hour old shows this hour's forecast, as the phone
+                // would, rather than the reading it was fetched with.
+                TimelineView(.everyMinute) { context in
+                    content(snapshot.resolved(at: context.date), now: context.date)
+                }
             } else if failed {
                 Text("Open Haze on your iPhone to load a forecast.")
                     .font(.watchSerif(15, italic: true))
@@ -42,7 +59,9 @@ struct WatchWeatherView: View {
                     .padding(.top, 30)
             }
         }
-        .containerBackground(for: .navigation) { WatchSkyBackground(hexes: snapshot?.skyHexes) }
+        .containerBackground(for: .navigation) {
+            WatchSkyBackground(hexes: snapshot?.resolved(at: Date()).skyHexes)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Text("haze°")
@@ -52,9 +71,20 @@ struct WatchWeatherView: View {
         }
         .task { await load() }
         .refreshable { await load(force: true) }
+        // Raised again later: whatever is on file may be hours old by now.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await load() } }
+        }
+        // The phone just sent a newer reading.
+        .onReceive(NotificationCenter.default.publisher(for: WatchReceiver.didReceive)) { _ in
+            if let shared = WatchSnapshotStore.readShared() {
+                snapshot = shared
+                failed = false
+            }
+        }
     }
 
-    private func content(_ s: WatchSnapshot) -> some View {
+    private func content(_ s: WatchSnapshot, now: Date) -> some View {
         VStack(spacing: 0) {
             // The hero mirrors the phone: centered, serif, the degree sign an
             // overlay so the numerals stay optically centered.
@@ -64,6 +94,39 @@ struct WatchWeatherView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
 
+            heroTemperature(s)
+
+            Text(s.conditionText)
+                .font(.watchSerif(16, italic: true))
+                .foregroundStyle(.white.opacity(0.95))
+
+            HStack(spacing: 12) {
+                Label(s.highText, systemImage: "arrow.up")
+                    .accessibilityLabel("High \(s.highText)")
+                Label(s.lowText, systemImage: "arrow.down")
+                    .accessibilityLabel("Low \(s.lowText)")
+            }
+            .font(.watchSerif(14))
+            .imageScale(.small)
+            .foregroundStyle(.white.opacity(0.88))
+            .padding(.top, 5)
+
+            hourList(s)
+
+            // A reading that's been on file a while says when it's from.
+            if now.timeIntervalSince(s.updatedAt) > WatchSnapshotStore.staleAge {
+                Text("Updated \(s.updatedAt.formatted(date: .omitted, time: .shortened))")
+                    .font(.watchSerif(12, italic: true))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .padding(.top, 10)
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    /// The big numeral, its degree sign an overlay so the digits stay
+    /// optically centred; read aloud as one temperature.
+    private func heroTemperature(_ s: WatchSnapshot) -> some View {
             Text(s.temperatureText.hasSuffix("°")
                  ? String(s.temperatureText.dropLast())
                  : s.temperatureText)
@@ -76,27 +139,20 @@ struct WatchWeatherView: View {
                         .offset(x: 16, y: 5)
                 }
                 .padding(.top, -2)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(s.temperatureText), \(s.locationName)")
+    }
 
-            Text(s.conditionText)
-                .font(.watchSerif(16, italic: true))
-                .foregroundStyle(.white.opacity(0.95))
-
-            HStack(spacing: 12) {
-                Label(s.highText, systemImage: "arrow.up")
-                Label(s.lowText, systemImage: "arrow.down")
-            }
-            .font(.watchSerif(14))
-            .imageScale(.small)
-            .foregroundStyle(.white.opacity(0.88))
-            .padding(.top, 5)
-
+    @ViewBuilder
+    private func hourList(_ s: WatchSnapshot) -> some View {
             if !s.hours.isEmpty {
                 hairline
                     .padding(.top, 12)
                     .padding(.bottom, 9)
 
                 VStack(spacing: 7) {
-                    ForEach(s.hours.prefix(5), id: \.time) { hour in
+                    // By position: the hour a clock falls back repeats its label.
+                    ForEach(Array(s.hours.prefix(5).enumerated()), id: \.offset) { _, hour in
                         HStack(spacing: 0) {
                             Text(hour.time)
                                 .font(.watchSerif(14))
@@ -111,11 +167,11 @@ struct WatchWeatherView: View {
                                 .font(.watchSerif(16))
                                 .foregroundStyle(.white.opacity(0.92))
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(hour.time), \(hour.temp)")
                     }
                 }
             }
-        }
-        .padding(.horizontal, 2)
     }
 
     /// Hairline rule — the app's signature divider.
@@ -126,16 +182,19 @@ struct WatchWeatherView: View {
     }
 
     private func load(force: Bool = false) async {
-        // Shared snapshot first — instant, and matches the phone exactly.
-        if !force, let shared = WatchSnapshotStore.readShared() {
+        // What's on file first: instant, and the phone's own numbers. It
+        // stays up while a newer reading is fetched.
+        if let shared = WatchSnapshotStore.readShared() {
             snapshot = shared
-            return
+            failed = false
+            if !force, WatchSnapshotStore.isFresh(shared) { return }
         }
         if let fresh = await WatchSnapshotStore.fetchOwn() {
             snapshot = fresh
-        } else if let shared = WatchSnapshotStore.readShared() {
-            snapshot = shared
-        } else {
+            failed = false
+            // The complications read the same record; bring them along.
+            WidgetCenter.shared.reloadTimelines(ofKind: "HazeComplication")
+        } else if snapshot == nil {
             failed = true
         }
     }

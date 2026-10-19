@@ -66,6 +66,13 @@ private struct DayRow: View {
     let currentTemp: Double?
     let accent: Color
 
+    // The fixed columns grow with the text, so "Today" and "72°" never
+    // truncate at the larger sizes; the range bar takes what's left.
+    @ScaledMetric(relativeTo: .body) private var dayWidth: CGFloat = 58
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 28
+    @ScaledMetric(relativeTo: .body) private var lowWidth: CGFloat = 32
+    @ScaledMetric(relativeTo: .body) private var highWidth: CGFloat = 34
+
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 1) {
@@ -78,17 +85,17 @@ private struct DayRow: View {
                         .foregroundStyle(Color(hex: 0x9FD6FF))
                 }
             }
-            .frame(width: 58, alignment: .leading)
+            .frame(width: dayWidth, alignment: .leading)
 
             Image(systemName: day.condition.symbolName)
                 .symbolRenderingMode(.multicolor)
                 .font(.system(size: 19))
-                .frame(width: 28)
+                .frame(width: iconWidth)
 
             Text(Fmt.tempDegree(day.tempMin))
                 .font(.serif(.body))
                 .foregroundStyle(.white.opacity(0.75))
-                .frame(width: 32, alignment: .trailing)
+                .frame(width: lowWidth, alignment: .trailing)
 
             TemperatureRangeBar(
                 dayMin: day.tempMin,
@@ -103,7 +110,7 @@ private struct DayRow: View {
             Text(Fmt.tempDegree(day.tempMax))
                 .font(.serif(.body))
                 .foregroundStyle(.white)
-                .frame(width: 34, alignment: .trailing)
+                .frame(width: highWidth, alignment: .trailing)
 
             Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .semibold))

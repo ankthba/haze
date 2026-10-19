@@ -180,6 +180,13 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     /// Close enough to be the same place, weather-wise.
     private static let sameAreaMeters: CLLocationDistance = 3_000
     private static let rememberedMaxAge: TimeInterval = 24 * 3600
+    /// How old a remembered place may be for the background checks. The day
+    /// above is right for a launch, which can ask CoreLocation and re-resolve;
+    /// a background check cannot. And the remembered stamp only moves when a
+    /// fix resolves somewhere new, so someone who stays put and leaves the
+    /// app closed for a day had every rain and advisory check go silent at
+    /// the 24-hour mark. A week still means "where this phone has been".
+    static let backgroundMaxAge: TimeInterval = 7 * 24 * 3600
 
     private struct Remembered: Codable {
         let place: Place
@@ -188,21 +195,24 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
     /// The device place resolved last time, whatever it was — lets a launch
     /// draw the right city's cached forecast before location answers.
-    var lastKnownPlace: Place? { Self.remembered()?.place }
+    var lastKnownPlace: Place? { Self.remembered(maxAge: Self.rememberedMaxAge)?.place }
 
-    /// Same fact for contexts with no manager instance (background checks).
-    static func rememberedDevicePlace() -> Place? { remembered()?.place }
+    /// Same fact for contexts with no manager instance (background checks),
+    /// which pass their own, longer, allowance.
+    static func rememberedDevicePlace(maxAge: TimeInterval? = nil) -> Place? {
+        remembered(maxAge: maxAge ?? rememberedMaxAge)?.place
+    }
 
-    private static func remembered() -> Remembered? {
+    private static func remembered(maxAge: TimeInterval) -> Remembered? {
         guard let data = UserDefaults.standard.data(forKey: rememberedKey),
               let stored = try? JSONDecoder().decode(Remembered.self, from: data),
-              Date().timeIntervalSince(stored.resolvedAt) < rememberedMaxAge
+              Date().timeIntervalSince(stored.resolvedAt) < maxAge
         else { return nil }
         return stored
     }
 
     private static func rememberedPlace(near coordinate: CLLocationCoordinate2D) -> Place? {
-        guard let stored = remembered() else { return nil }
+        guard let stored = remembered(maxAge: rememberedMaxAge) else { return nil }
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let there = CLLocation(latitude: stored.place.latitude, longitude: stored.place.longitude)
         return here.distance(from: there) < sameAreaMeters ? stored.place : nil

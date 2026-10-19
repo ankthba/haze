@@ -109,6 +109,7 @@ nonisolated struct WeatherService {
             // knowing whether the fill actually landed, so a page with no
             // hourly series never claims Open-Meteo supplied one.
             bundle.source = .weatherNext
+            bundle.temperatureUnit = temperatureUnit
             bundle.sourceNotice = WeatherNextService.Outcome.notice(
                 googleHours: outcome.googleHours,
                 hoursFailure: outcome.hoursFailure,
@@ -161,6 +162,7 @@ nonisolated struct WeatherService {
         var bundle = try transform(raw: raw, place: place, timezone: tz,
                                    airQuality: nil, observedCode: nil)
         bundle.source = .classic
+        bundle.temperatureUnit = temperatureUnit
         return bundle
     }
 
@@ -288,6 +290,28 @@ nonisolated struct WeatherService {
                              temperatureUnit: TemperatureUnit,
                              source: ForecastSource = .classic,
                              maxAge: TimeInterval = 15 * 60) async throws -> CurrentSummary {
+        // The page credits the nearest station over any model (US), so the
+        // glance must too, or a row reads 60° beside a page that says 57°.
+        // The same check decides: a report too far from the model is not
+        // trusted for either.
+        async let observation = fetchObservation(place: place)
+        let modeled = try await fetchModeledSummary(for: place, temperatureUnit: temperatureUnit,
+                                                    source: source, maxAge: maxAge)
+        guard let observation = await observation, observation.isFresh,
+              let observedC = observation.temperatureC else { return modeled }
+        let modelC = temperatureUnit == .fahrenheit ? (modeled.temperature - 32) * 5 / 9
+                                                    : modeled.temperature
+        guard abs(observedC - modelC) <= StationObservation.sanityBandC else { return modeled }
+        return CurrentSummary(
+            temperature: temperatureUnit == .fahrenheit ? observedC * 9 / 5 + 32 : observedC,
+            code: Self.activeCode(fromObservation: observation.textDescription ?? "") ?? modeled.code,
+            isDay: modeled.isDay)
+    }
+
+    private func fetchModeledSummary(for place: Place,
+                                     temperatureUnit: TemperatureUnit,
+                                     source: ForecastSource,
+                                     maxAge: TimeInterval) async throws -> CurrentSummary {
         if source == .weatherNext {
             // Same safety net as fetchForecast: a WeatherNext failure falls
             // through to Open-Meteo rather than blanking the sidebar number.
@@ -337,15 +361,18 @@ nonisolated struct WeatherService {
     /// request instead of three. The nearest stations to a point don't move.
     private actor StationCache {
         private var map: [String: [CachedStation]] = [:]
+        private var lastReport: [String: StationObservation] = [:]
         func stations(for key: String) -> [CachedStation]? { map[key] }
         func set(_ stations: [CachedStation], for key: String) { map[key] = stations }
+        func report(for key: String) -> StationObservation? { lastReport[key] }
+        func setReport(_ report: StationObservation, for key: String) { lastReport[key] = report }
     }
     private static let stationCache = StationCache()
     /// How far down the list to walk before giving up. Enough to survive a
     /// station or two being offline, few enough to stay cheap.
     private static let maxStationsTried = 4
 
-    /// The nearest usable station's live report. Nil outside the US, on any
+    /// The nearest usable station's live report. Nil outside NWS coverage, on any
     /// failure, when every nearby station is stale or too far, or when the
     /// station reports nothing we can trust.
     ///
@@ -353,8 +380,7 @@ nonisolated struct WeatherService {
     /// one afterwards: the station list is cached per location, since the
     /// nearest station to you does not change.
     func fetchObservation(place: Place) async -> StationObservation? {
-        let cc = place.countryCode?.uppercased()
-        guard cc == nil || cc == "US" else { return nil }
+        guard Self.isNWSCovered(place) else { return nil }
 
         let here = CLLocation(latitude: place.latitude, longitude: place.longitude)
         let key = String(format: "%.2f,%.2f", place.latitude, place.longitude)
@@ -392,7 +418,7 @@ nonisolated struct WeatherService {
             await Self.stationCache.set(sorted, for: key)
             candidates = sorted
         }
-        guard let candidates, !candidates.isEmpty else { return nil }
+        guard let candidates, !candidates.isEmpty else { return await Self.recentReport(for: key) }
 
         // Walk outwards until one answers with something fresh. Stations go
         // offline for maintenance all the time, and the old code gave up on
@@ -433,20 +459,28 @@ nonisolated struct WeatherService {
             // showing as an observation; try the next station instead.
             guard observation.temperatureC != nil || observation.textDescription?.isEmpty == false
             else { continue }
+            await Self.stationCache.setReport(observation, for: key)
             return observation
         }
-        return nil
+        return await Self.recentReport(for: key)
+    }
+
+    /// The last good report for a place while it's still recent: one failed
+    /// request to the NWS must not swing the page from the station's 58° to
+    /// the model's 61° and back on the next refresh.
+    private static func recentReport(for key: String) async -> StationObservation? {
+        guard let report = await stationCache.report(for: key), report.isFresh else { return nil }
+        return report
     }
 
     // MARK: - Active alerts (NWS, US only)
 
     /// The advisories in force at the place right now. Returns nil on failure
-    /// or outside the US, [] when the NWS answers and nothing is active.
+    /// or outside NWS coverage, [] when the NWS answers and nothing is active.
     /// Internal so the background check can ask for alerts *alone* instead of
     /// paying for the whole extras fetch.
     func fetchAlerts(place: Place) async -> [WeatherAlert]? {
-        let cc = place.countryCode?.uppercased()
-        guard cc == nil || cc == "US" else { return nil }
+        guard Self.isNWSCovered(place) else { return nil }
 
         struct AlertsResponse: Decodable {
             struct Feature: Decodable {
@@ -462,6 +496,16 @@ nonisolated struct WeatherService {
                 let ends: String?
                 let expires: String?
                 let senderName: String?
+                /// The earlier messages this one updates, extends or replaces.
+                let references: [Reference]?
+            }
+            struct Reference: Decodable {
+                let id: String?
+                let identifier: String?
+                enum CodingKeys: String, CodingKey {
+                    case id = "@id"
+                    case identifier
+                }
             }
             let features: [Feature]
         }
@@ -486,8 +530,21 @@ nonisolated struct WeatherService {
                                 details: p.description ?? "",
                                 instruction: p.instruction,
                                 ends: ends,
-                                source: p.senderName ?? "National Weather Service")
+                                source: p.senderName ?? "National Weather Service",
+                                references: (p.references ?? []).compactMap { $0.identifier ?? $0.id })
         }
+    }
+
+    /// Where api.weather.gov answers: the states and the territories the NWS
+    /// forecasts for (Puerto Rico and the US Virgin Islands from San Juan,
+    /// Guam and the Northern Marianas from Guam, American Samoa from Pago
+    /// Pago). A place with no country code is asked too; the NWS simply
+    /// answers nothing outside its area.
+    nonisolated static let nwsCountryCodes: Set<String> = ["US", "PR", "VI", "GU", "MP", "AS"]
+
+    nonisolated static func isNWSCovered(_ place: Place) -> Bool {
+        guard let cc = place.countryCode?.uppercased() else { return true }
+        return nwsCountryCodes.contains(cc)
     }
 
     private func getNWS<T: Decodable>(_ url: URL) async -> T? {
@@ -560,7 +617,10 @@ nonisolated struct WeatherService {
                            airQuality: AirQuality?,
                            observedCode: Int? = nil,
                            fetchedAt: Date = Date()) throws -> WeatherBundle {
-        let parser = LocalTimeParser(timezone: timezone)
+        // Open-Meteo's stamps are all at its one reported offset; the
+        // WeatherNext adapter's are wall-clock in the zone. The response says
+        // which, and the zone itself still draws the day boundaries below.
+        let parser = raw.timeParser(zone: timezone)
 
         // Current
         let c = raw.current
@@ -623,7 +683,10 @@ nonisolated struct WeatherService {
         let todayStart = cal.startOfDay(for: currentDate)
 
         // Yesterday's temperature at this same hour, for the comparison line.
-        let sameHourTarget = currentDate.addingTimeInterval(-24 * 3600)
+        // The same wall-clock hour, not 24 hours back: the day after a DST
+        // change is 23 or 25 hours from the one before it.
+        let sameHourTarget = cal.date(byAdding: .day, value: -1, to: currentDate)
+            ?? currentDate.addingTimeInterval(-24 * 3600)
         let sameHourTemp: Double? = {
             var best: (temp: Double, delta: TimeInterval)?
             for (i, date) in hourlyDates.enumerated() {
@@ -662,6 +725,9 @@ nonisolated struct WeatherService {
             point.cloudCoverMid = h.cloudCoverMid?[safe: i] ?? nil
             point.cloudCoverHigh = h.cloudCoverHigh?[safe: i] ?? nil
             point.visibility = h.visibility?[safe: i]
+            // The model's own dew point, so a stale reading advanced onto
+            // this hour carries it rather than recomputing one.
+            point.dewPoint = h.dewPoint?[safe: i]
             hours.append(point)
         }
 
@@ -700,14 +766,7 @@ nonisolated struct WeatherService {
 
         // 15-minute nowcast steps, where the model covers this location.
         let minutely: [MinutePoint]? = raw.minutely15.map { m in
-            var points: [MinutePoint] = []
-            points.reserveCapacity(m.time.count)
-            for i in m.time.indices {
-                guard let date = parser.date(from: m.time[i]),
-                      let precip = m.precipitation[safe: i] else { continue }
-                points.append(MinutePoint(date: date, precipitation: precip))
-            }
-            return points
+            Self.minutePoints(times: m.time, amounts: m.precipitation, parser: parser)
         }
 
         var resolvedPlace = place
@@ -742,6 +801,30 @@ extension ForecastResponse {
     }
 }
 
+// MARK: - Nowcast steps
+
+extension WeatherService {
+    /// Open-Meteo's 15-minute precipitation is the sum over the *preceding*
+    /// fifteen minutes, so the step stamped 14:15 is the rain that fell from
+    /// 14:00 to 14:15. MinutePoint dates the step by its start, the way the
+    /// nowcast and the Live Activity read it, so each stamp moves back by one
+    /// step here; read as the start, the first wet stamp announced rain a
+    /// quarter of an hour after it began. A null amount (a step the model
+    /// does not cover) is dropped rather than read as dry.
+    nonisolated static func minutePoints(times: [String], amounts: [Double?],
+                                         parser: LocalTimeParser) -> [MinutePoint] {
+        var points: [MinutePoint] = []
+        points.reserveCapacity(times.count)
+        for (i, stamp) in times.enumerated() {
+            guard i < amounts.count, let amount = amounts[i],
+                  let end = parser.date(from: stamp) else { continue }
+            points.append(MinutePoint(date: end.addingTimeInterval(-MinutePoint.step),
+                                      precipitation: amount))
+        }
+        return points
+    }
+}
+
 // MARK: - UV cloud input
 
 extension WeatherService {
@@ -767,31 +850,59 @@ extension WeatherService {
 
 // MARK: - Local time parsing
 
-/// Open-Meteo returns local wall-clock times (e.g. "2026-06-04T15:00") without
-/// an offset. We anchor them to the location's timezone to get absolute Dates.
+/// Local times without an offset (e.g. "2026-06-04T15:00") turned back into
+/// absolute Dates. Two conventions reach this parser, and they differ exactly
+/// where it matters, across a DST change:
+///
+///  * Open-Meteo writes every stamp in a response at the one offset it
+///    reports as `utc_offset_seconds`, the offset in force when it answered,
+///    whatever DST does inside the window. Checked against Berlin across the
+///    October change: the hours keep running at +02:00 after the clocks go
+///    back. Pass that offset as `wireOffsetSeconds`; parsing those stamps in
+///    the IANA zone put every hour after the change an hour off (sunrise,
+///    sunset, the hourly labels, the day buckets, notification times).
+///  * The WeatherNext adapter writes true wall-clock time in the zone, so it
+///    passes no offset and the stamps are read in the IANA zone itself.
+///
+/// Date-only stamps ("2026-06-04") are a calendar day in the IANA zone either
+/// way, built from their components rather than parsed: in a zone whose DST
+/// change happens at midnight (Chile, Cuba, Egypt, Lebanon) that day has no
+/// 00:00, and a formatter asked for one returns nil and the day is dropped.
 nonisolated struct LocalTimeParser {
     private let dateTimeFormatter: DateFormatter
-    private let dateOnlyFormatter: DateFormatter
+    private let calendar: Calendar
 
-    init(timezone: TimeZone) {
+    init(timezone: TimeZone, wireOffsetSeconds: Int? = nil) {
         let dt = DateFormatter()
         dt.locale = Locale(identifier: "en_US_POSIX")
-        dt.timeZone = timezone
+        dt.timeZone = wireOffsetSeconds.flatMap(TimeZone.init(secondsFromGMT:)) ?? timezone
         dt.dateFormat = "yyyy-MM-dd'T'HH:mm"
         dateTimeFormatter = dt
 
-        let d = DateFormatter()
-        d.locale = Locale(identifier: "en_US_POSIX")
-        d.timeZone = timezone
-        d.dateFormat = "yyyy-MM-dd"
-        dateOnlyFormatter = d
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timezone
+        calendar = cal
     }
 
     /// Open-Meteo hourly/sunrise values include a time ("…T15:00"); daily values
     /// are date-only ("2026-06-04"). Try both so neither silently drops.
     func date(from string: String) -> Date? {
         guard !string.isEmpty else { return nil }
-        return dateTimeFormatter.date(from: string) ?? dateOnlyFormatter.date(from: string)
+        return dateTimeFormatter.date(from: string) ?? day(from: string)
+    }
+
+    /// The start of a "yyyy-MM-dd" day in the IANA zone, which is 01:00 on a
+    /// day that begins with a DST jump. Nil for anything that is not exactly
+    /// a real calendar date, so "2026-02-31" never rolls into March.
+    private func day(from string: String) -> Date? {
+        let parts = string.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              let date = calendar.date(from: DateComponents(year: year, month: month, day: day))
+        else { return nil }
+        let check = calendar.dateComponents([.year, .month, .day], from: date)
+        guard check.year == year, check.month == month, check.day == day else { return nil }
+        return calendar.startOfDay(for: date)
     }
 }
 

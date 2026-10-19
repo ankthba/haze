@@ -10,6 +10,8 @@ import SwiftUI
 struct LocationSearchView: View {
     @Bindable var viewModel: WeatherViewModel
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the close button stands in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
 
     @State private var query = ""
     @State private var results: [Place] = []
@@ -53,11 +55,12 @@ struct LocationSearchView: View {
             TopScrollBlur(maxRadius: 8, height: 72)
                 .allowsHitTesting(false)
 
-            topBar
+            if railEdge == nil { topBar }
         }
         .colorScheme(.dark)
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
+        .railItems(railEdge == nil ? [] : [.close { dismiss() }])
         .onChange(of: query) { _, newValue in
             scheduleSearch(newValue)
         }
@@ -167,10 +170,9 @@ struct LocationSearchView: View {
             ForEach(viewModel.savedPlaces) { place in
                 Button {
                     Haptics.tap()
-                    Task {
-                        await viewModel.select(place)
-                        dismiss()
-                    }
+                    // Away at once; the page says it's loading.
+                    dismiss()
+                    Task { await viewModel.select(place) }
                 } label: {
                     placeRow(place)
                 }
@@ -198,11 +200,8 @@ struct LocationSearchView: View {
     private var resultsSection: some View {
         Section {
             if isSearching && results.isEmpty {
-                HStack {
-                    ProgressView()
-                    Text("Searching…").foregroundStyle(.white.opacity(0.6))
-                }
-                .listRowBackground(rowBackground)
+                HazeSpinnerLabel(text: "Searching…")
+                    .listRowBackground(rowBackground)
             } else if results.isEmpty {
                 Text("No matches found.")
                     .foregroundStyle(.white.opacity(0.6))
@@ -212,10 +211,9 @@ struct LocationSearchView: View {
             ForEach(results) { place in
                 Button {
                     Haptics.tap()
-                    Task {
-                        await viewModel.select(place)
-                        dismiss()
-                    }
+                    // Away at once; the page says it's loading.
+                    dismiss()
+                    Task { await viewModel.select(place) }
                 } label: {
                     placeRow(place)
                 }

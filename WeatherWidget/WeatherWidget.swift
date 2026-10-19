@@ -18,17 +18,30 @@ struct WeatherEntry: TimelineEntry {
     let snapshot: WeatherWidgetSnapshot
 }
 
+/// Every placed widget follows the app's own "now" rule: it reads the
+/// app's published snapshot (or its own fetch, once that has gone stale)
+/// and lays out a timeline that steps along the forecast hours exactly as
+/// the app's hero does, so at any moment the two say the same thing. The
+/// timeline is rebuilt when the record falls due for a fetch of its own
+/// (about every forty-five minutes while the app stays closed), which keeps
+/// a widget to thirty-odd reloads a day, comfortably inside the budget.
 struct WeatherProvider: AppIntentTimelineProvider {
+    /// How far ahead a timeline runs. WidgetKit often reloads later than
+    /// asked; until it does, the face keeps following the clock rather than
+    /// freezing on the fetch.
+    private static let horizon: TimeInterval = 12 * 3600
+
     func placeholder(in context: Context) -> WeatherEntry {
         WeatherEntry(date: .now, snapshot: .placeholder)
     }
 
+    /// A placed widget's quick look shows what is on file, and never the
+    /// gallery's sample city as if it were real.
     func snapshot(for configuration: WidgetPlaceIntent, in context: Context) async -> WeatherEntry {
-        if let pinned = configuration.place,
-           let cached = WeatherSnapshotStore.read(forPlaceID: pinned.id, unit: Self.unitPrefs().temperatureUnit) {
-            return WeatherEntry(date: .now, snapshot: cached)
-        }
-        return WeatherEntry(date: .now, snapshot: WeatherSnapshotStore.read() ?? .placeholder)
+        let now = Date()
+        let stored = configuration.place.map { storedSnapshot(for: $0, now: now) } ?? storedDeviceSnapshot(now: now)
+        if let stored { return WeatherEntry(date: now, snapshot: stored.resolved(at: now)) }
+        return WeatherEntry(date: now, snapshot: context.isPreview ? .placeholder : .empty)
     }
 
     /// The app's unit preferences, written on every load — never gated on the
@@ -46,59 +59,95 @@ struct WeatherProvider: AppIntentTimelineProvider {
     }
 
     func timeline(for configuration: WidgetPlaceIntent, in context: Context) async -> Timeline<WeatherEntry> {
-        let snapshot: WeatherWidgetSnapshot
+        let now = Date()
+        let resolved: WeatherWidgetSnapshot?
         if let pinned = configuration.place {
-            snapshot = await pinnedSnapshot(for: pinned)
+            resolved = await pinnedSnapshot(for: pinned, now: now)
         } else {
-            snapshot = await deviceSnapshot()
+            resolved = await deviceSnapshot(now: now)
         }
-        let next = Calendar.current.date(byAdding: .minute, value: 45, to: .now)
-            ?? .now.addingTimeInterval(2700)
-        return Timeline(entries: [WeatherEntry(date: .now, snapshot: snapshot)],
-                        policy: .after(next))
+        guard let snapshot = resolved else {
+            // Nothing usable and no fetch to be had: say so, and try again
+            // in half an hour.
+            return Timeline(entries: [WeatherEntry(date: now, snapshot: .empty)],
+                            policy: .after(now.addingTimeInterval(30 * 60)))
+        }
+        let expiry = snapshot.updatedAt.addingTimeInterval(WeatherWidgetSnapshot.maxAge)
+        let end = min(now.addingTimeInterval(Self.horizon), expiry)
+        var entries = snapshot.timeline(from: now, through: end)
+            .map { WeatherEntry(date: $0.date, snapshot: $0.snapshot) }
+        // A record that ages out before the next reload stops passing for
+        // today's weather on the dot.
+        if expiry < now.addingTimeInterval(Self.horizon) {
+            entries.append(WeatherEntry(date: expiry, snapshot: .empty))
+        }
+        return Timeline(entries: entries, policy: .after(snapshot.nextReload(after: now)))
     }
 
-    /// Follow-the-device widgets read what the app publishes; the freshness
-    /// gate keeps a reload from re-fetching data the app wrote moments ago —
-    /// each publish reloads every placed widget, and without the gate that was
-    /// the exact multiplied-request pattern that once got the app rate-limited.
-    /// The 20-minute window sits well inside the 45-minute timeline policy, so
-    /// WidgetKit's own scheduled reloads (app closed) still fetch fresh data.
-    private func deviceSnapshot() async -> WeatherWidgetSnapshot {
-        if let cached = WeatherSnapshotStore.read(),
-           Date().timeIntervalSince(cached.updatedAt) < 20 * 60 {
-            return cached
-        }
-        if let location = WeatherSnapshotStore.readLocation(),
-           let fresh = await WidgetWeatherFetcher.fetch(location) {
+    // MARK: Follow the device
+
+    /// What the app (or this widget's own fetch) last filed, if it is recent
+    /// and in the app's units. An old record from before the unit stamp is
+    /// judged by the units its place record was written in.
+    private func storedDeviceSnapshot(now: Date) -> WeatherWidgetSnapshot? {
+        let unit = Self.unitPrefs().temperatureUnit
+        guard let stored = WeatherSnapshotStore.read() else { return nil }
+        let recordedUnit = stored.temperatureUnit ?? WeatherSnapshotStore.readLocation()?.temperatureUnit
+        guard stored.isUsable(at: now, unit: unit), (recordedUnit ?? unit) == unit else { return nil }
+        return stored
+    }
+
+    /// Follow-the-device widgets read what the app publishes, and fetch for
+    /// themselves only once the app's reading has aged past the point where
+    /// the app itself would stop showing it. Before that a fetch of our own
+    /// could only disagree with the page (it has no station report), and it
+    /// would multiply requests across every placed widget, the exact pattern
+    /// that once got the app rate-limited.
+    private func deviceSnapshot(now: Date) async -> WeatherWidgetSnapshot? {
+        let stored = storedDeviceSnapshot(now: now)
+        if let stored, !stored.needsRefetch(at: now) { return stored }
+        guard let location = WeatherSnapshotStore.readLocation() else { return stored }
+        if let fresh = await WidgetWeatherFetcher.fetch(location.applying(Self.unitPrefs())) {
+            // The app may have published while the request was out; its
+            // reading is the better one.
+            if let latest = storedDeviceSnapshot(now: Date()), latest.updatedAt >= now { return latest }
             WeatherSnapshotStore.cache(fresh)
             return fresh
         }
-        return WeatherSnapshotStore.read() ?? .placeholder
+        return stored
     }
 
-    /// Pinned widgets fetch their own city (a single-location call), behind
-    /// the same 20-minute per-place gate. Unit preferences follow the app's,
-    /// and are baked into the cache key so a unit change refetches promptly.
-    private func pinnedSnapshot(for pinned: WidgetPlaceEntity) async -> WeatherWidgetSnapshot {
+    // MARK: Pinned to a city
+
+    private func storedSnapshot(for pinned: WidgetPlaceEntity, now: Date) -> WeatherWidgetSnapshot? {
+        let unit = Self.unitPrefs().temperatureUnit
+        return WeatherSnapshotStore.read(forPlaceID: pinned.id, unit: unit)
+            .flatMap { $0.isUsable(at: now, unit: unit) ? $0 : nil }
+    }
+
+    /// Pinned widgets show the app's own page for their city whenever the
+    /// app has filed one (it does for every saved city it loads), and fetch
+    /// for themselves (a single-location call) once that is due, by the same
+    /// rule as the device widget. Unit preferences follow the app's, and are
+    /// baked into the cache key so a unit change refetches promptly.
+    private func pinnedSnapshot(for pinned: WidgetPlaceEntity, now: Date) async -> WeatherWidgetSnapshot? {
         let prefs = Self.unitPrefs()
-        let unit = prefs.temperatureUnit
-        if let cached = WeatherSnapshotStore.read(forPlaceID: pinned.id, unit: unit),
-           Date().timeIntervalSince(cached.updatedAt) < 20 * 60 {
-            return cached
-        }
+        let stored = storedSnapshot(for: pinned, now: now)
+        if let stored, !stored.needsRefetch(at: now) { return stored }
         let location = WidgetLocation(latitude: pinned.latitude,
                                       longitude: pinned.longitude,
                                       name: pinned.name,
                                       timezone: "auto",
                                       temperatureUnit: prefs.temperatureUnit,
                                       windSpeedUnit: prefs.windSpeedUnit,
-                                      precipitationUnit: prefs.precipitationUnit)
+                                      precipitationUnit: prefs.precipitationUnit,
+                                      countryCode: pinned.countryCode)
         if let fresh = await WidgetWeatherFetcher.fetch(location) {
-            WeatherSnapshotStore.cache(fresh, forPlaceID: pinned.id, unit: unit)
+            if let latest = storedSnapshot(for: pinned, now: Date()), latest.updatedAt >= now { return latest }
+            WeatherSnapshotStore.cache(fresh, forPlaceID: pinned.id, unit: prefs.temperatureUnit)
             return fresh
         }
-        return WeatherSnapshotStore.read(forPlaceID: pinned.id, unit: unit) ?? .placeholder
+        return stored
     }
 }
 
@@ -147,6 +196,28 @@ struct WeatherWidgetEntryView: View {
     }
 }
 
+// MARK: - Spoken summaries
+
+private extension WeatherWidgetSnapshot {
+    /// One sentence for VoiceOver, in place of a dozen fragments (a glyph, a
+    /// "72" and a separate "°", an arrow, "H:88°").
+    var spokenSummary: String {
+        guard !hours.isEmpty || !highLowText.isEmpty else {
+            return "Haze. No forecast yet. Open Haze to load one."
+        }
+        var parts = [locationName, temperatureText]
+        if conditionText != "—" { parts.append(conditionText) }
+        if !highLowText.isEmpty { parts.append("high \(highText), low \(lowText)") }
+        return parts.joined(separator: ", ")
+    }
+}
+
+private extension WeatherWidgetHour {
+    var spokenSummary: String {
+        [time, conditionText, temp].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
 // MARK: - Lock Screen accessories
 
 /// "72° Partly Cloudy" on one Lock Screen line.
@@ -157,6 +228,7 @@ private struct InlineAccessoryView: View {
         // Inline widgets render a single Label; keep it terse.
         Label("\(snapshot.temperatureText) \(snapshot.conditionText)",
               systemImage: snapshot.conditionSymbol)
+            .accessibilityLabel(snapshot.spokenSummary)
     }
 }
 
@@ -172,6 +244,8 @@ private struct CircularAccessoryView: View {
                 .font(.system(size: 18, weight: .semibold, design: .serif))
         }
         .widgetAccentable()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(snapshot.spokenSummary)
     }
 }
 
@@ -195,7 +269,7 @@ private struct RectangularAccessoryView: View {
                     .font(.system(size: 12))
                 Text(snapshot.temperatureText)
                     .font(.system(size: 16, weight: .semibold, design: .serif))
-                Text(snapshot.highLowText)
+                Text(snapshot.highLowText.isEmpty ? snapshot.conditionText : snapshot.highLowText)
                     .font(.system(size: 12))
                     .opacity(0.8)
                     .lineLimit(1)
@@ -203,6 +277,8 @@ private struct RectangularAccessoryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(snapshot.spokenSummary)
     }
 }
 
@@ -217,6 +293,7 @@ private struct LocationLabel: View {
         HStack(spacing: 4) {
             Image(systemName: "location.fill")
                 .font(.system(size: size - 3, weight: .semibold))
+                .accessibilityHidden(true)
             Text(name)
                 .font(.system(size: size, weight: .semibold))
                 .lineLimit(1)
@@ -226,7 +303,8 @@ private struct LocationLabel: View {
     }
 }
 
-/// Multicolor condition glyph.
+/// Multicolor condition glyph. Decorative: the condition is always spoken
+/// by the element it sits in.
 private struct ConditionGlyph: View {
     let symbol: String
     var size: CGFloat = 30
@@ -235,10 +313,12 @@ private struct ConditionGlyph: View {
         Image(systemName: symbol)
             .symbolRenderingMode(.multicolor)
             .font(.system(size: size))
+            .accessibilityHidden(true)
     }
 }
 
 /// Big serif temperature with a smaller, raised degree — the app's signature.
+/// Read as one temperature, never as "72" and then a lone degree sign.
 private struct TemperatureText: View {
     let text: String   // e.g. "81°"
     var size: CGFloat
@@ -259,10 +339,12 @@ private struct TemperatureText: View {
         .foregroundStyle(.white)
         .lineLimit(1)
         .minimumScaleFactor(0.6)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }
 
-/// One column of the hourly strip: time, glyph, temperature.
+/// One column of the hourly strip: time, glyph, temperature, spoken as one.
 private struct HourCell: View {
     let hour: WeatherWidgetHour
 
@@ -282,6 +364,30 @@ private struct HourCell: View {
                 .foregroundStyle(.white)
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hour.spokenSummary)
+    }
+}
+
+/// The hourly strip, keyed by position: the hour a clock falls back repeats
+/// its label, and two identical cells must not collide. With no hours yet it
+/// says what to do instead.
+private struct HourStrip: View {
+    let snapshot: WeatherWidgetSnapshot
+
+    var body: some View {
+        if snapshot.hours.isEmpty {
+            Text("Open Haze to load a forecast")
+                .font(.serif(14, italic: true))
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(maxWidth: .infinity)
+        } else {
+            HStack(spacing: 0) {
+                ForEach(Array(snapshot.hours.prefix(6).enumerated()), id: \.offset) { _, hour in
+                    HourCell(hour: hour)
+                }
+            }
+        }
     }
 }
 
@@ -317,6 +423,8 @@ private struct SmallWidgetView: View {
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(snapshot.spokenSummary)
     }
 }
 
@@ -342,6 +450,8 @@ private struct MediumWidgetView: View {
         VStack(spacing: 0) {
             // One headline row: big temperature (far left), the big glyph (far
             // right), and a centered cluster of high/low + location between them.
+            // Spoken as a single sentence that also carries the condition,
+            // which the row only shows as a glyph.
             HStack(alignment: .center, spacing: 8) {
                 TemperatureText(text: snapshot.temperatureText, size: 56)
                     .padding(.leading, 8)
@@ -365,13 +475,13 @@ private struct MediumWidgetView: View {
 
                 ConditionGlyph(symbol: snapshot.conditionSymbol, size: 38)
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(snapshot.spokenSummary)
 
             Spacer(minLength: 14)
 
             // The hourly strip, lifted up a little off the bottom.
-            HStack(spacing: 0) {
-                ForEach(snapshot.hours.prefix(6), id: \.self) { HourCell(hour: $0) }
-            }
+            HourStrip(snapshot: snapshot)
 
             Spacer(minLength: 6)
         }
@@ -404,20 +514,20 @@ private struct LargeWidgetView: View {
                     LocationLabel(name: snapshot.locationName, size: 12)
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(snapshot.spokenSummary)
 
             Spacer(minLength: 12)
 
             // Hourly strip.
-            HStack(spacing: 0) {
-                ForEach(snapshot.hours.prefix(6), id: \.self) { HourCell(hour: $0) }
-            }
+            HourStrip(snapshot: snapshot)
 
             Spacer(minLength: 12)
 
             // Daily outlook, hairline-separated like the app's 10-day list.
             VStack(spacing: 0) {
                 ForEach(Array((snapshot.days ?? []).prefix(5).enumerated()),
-                        id: \.element) { index, day in
+                        id: \.offset) { index, day in
                     if index > 0 {
                         Divider().overlay(.white.opacity(0.14))
                     }
@@ -443,6 +553,9 @@ private struct LargeWidgetView: View {
                             .frame(width: 40, alignment: .trailing)
                     }
                     .frame(maxHeight: .infinity)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel([day.name, day.conditionText, "high \(day.high)", "low \(day.low)"]
+                        .compactMap { $0 }.joined(separator: ", "))
                 }
             }
         }

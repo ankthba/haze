@@ -12,6 +12,13 @@ import SwiftUI
 
 struct MacCardOverlay: View {
     let presenter: CardPresenter
+    /// On the iPhone Duo the card centres on the page, beside the rail.
+    @Environment(\.controlRailEdge) private var railEdge
+
+    private var cardEdges: Edge.Set {
+        guard let railEdge else { return .all }
+        return Edge.Set.all.subtracting(railEdge.edgeSet)
+    }
 
     private static let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
 
@@ -36,7 +43,7 @@ struct MacCardOverlay: View {
                         .shadow(color: .black.opacity(0.35), radius: 40, y: 18)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .ignoresSafeArea()
+                .ignoresSafeArea(edges: cardEdges)
                 .transition(.scale(scale: 0.96).combined(with: .opacity))
                 .id(card.id)
             }

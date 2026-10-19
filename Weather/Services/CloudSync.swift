@@ -38,12 +38,47 @@ enum CloudSync {
         Voice.defaultsKey, WeatherViewModel.forecastSourceKey,
     ]
 
+    /// The saved-place ids as of the last time this device and iCloud agreed.
+    /// Local only, never mirrored: it is what lets a merge tell a city one
+    /// side added from a city the other side deleted.
+    private static let placesBaseKey = "saved_places_cloud_base_v1"
+
+    /// The one store observer, and the handler it calls. Each root view
+    /// starts sync from its own `.task`, and the iOS app swaps roots as the
+    /// layout crosses between phone and wide, so `start` runs more than once
+    /// a session; one observer per call ran every iCloud push through
+    /// `pull()` and the view model several times over.
+    private static var observer: NSObjectProtocol?
+    private static var changeHandler: (@MainActor () -> Void)?
+
     /// Push local values up. Called after any change worth carrying.
+    ///
+    /// The places list is merged with what iCloud already holds rather than
+    /// written over it: a city another device added since this one last
+    /// synced stays, and comes down into this device's list on the way.
     static func push() {
         guard isAvailable else { return }
         let defaults = UserDefaults.standard
-        if let places = defaults.data(forKey: placesKey) {
-            store.set(places, forKey: placesKey)
+        if let localData = defaults.data(forKey: placesKey) {
+            if let local = decodePlaces(localData) {
+                let remote = store.data(forKey: placesKey).flatMap(decodePlaces)
+                let merged = remote.map { mergePlaces(primary: local, secondary: $0, base: placesBase()) }
+                    ?? local
+                if let data = encodePlaces(merged) { store.set(data, forKey: placesKey) }
+                recordPlacesBase(merged)
+                if merged != local, let data = encodePlaces(merged) {
+                    defaults.set(data, forKey: placesKey)
+                    // After the edit that called this has finished, so the
+                    // view model re-reads a list it is not in the middle of
+                    // writing.
+                    let handler = changeHandler
+                    Task { @MainActor in handler?() }
+                }
+            } else {
+                // Unreadable here (a newer app's format, say): carried as is
+                // rather than merged or dropped.
+                store.set(localData, forKey: placesKey)
+            }
         }
         for key in mirroredSettings {
             if let value = defaults.object(forKey: key) {
@@ -55,16 +90,36 @@ enum CloudSync {
 
     /// Pull remote values down when they're newer than what we have. Returns
     /// true when something actually changed locally, so the caller can reload.
+    ///
+    /// Places merge by id against the last list both sides agreed on, rather
+    /// than the remote blob replacing the local one: a city added here and not
+    /// yet pushed survives (and goes up), one deleted elsewhere goes, and one
+    /// added elsewhere arrives. Settings are single values and simply follow
+    /// the remote.
     @discardableResult
     static func pull() -> Bool {
         guard isAvailable else { return false }
         let defaults = UserDefaults.standard
         var changed = false
 
-        if let remote = store.data(forKey: placesKey),
-           remote != defaults.data(forKey: placesKey) {
-            defaults.set(remote, forKey: placesKey)
-            changed = true
+        if let remoteData = store.data(forKey: placesKey) {
+            let localData = defaults.data(forKey: placesKey)
+            if let remote = decodePlaces(remoteData) {
+                let local = localData.flatMap(decodePlaces) ?? []
+                let merged = mergePlaces(primary: remote, secondary: local, base: placesBase())
+                if merged != local, let data = encodePlaces(merged) {
+                    defaults.set(data, forKey: placesKey)
+                    changed = true
+                }
+                if merged != remote, let data = encodePlaces(merged) {
+                    store.set(data, forKey: placesKey)
+                    store.synchronize()
+                }
+                recordPlacesBase(merged)
+            } else if remoteData != localData {
+                defaults.set(remoteData, forKey: placesKey)
+                changed = true
+            }
         }
         for key in mirroredSettings {
             guard let remote = store.object(forKey: key) else { continue }
@@ -80,18 +135,64 @@ enum CloudSync {
     }
 
     /// Start listening for pushes from the user's other devices. `onChange`
-    /// runs on the main actor after remote values have been merged locally.
+    /// runs on the main actor after remote values have been merged locally,
+    /// including once now if the launch pull changed anything: places pulled
+    /// here used to land in UserDefaults only, the view model kept the list
+    /// it had loaded, and the next local edit pushed that stale list over
+    /// every other device's cities.
+    ///
+    /// Idempotent: the first call installs the observer; a later one only
+    /// swaps in its handler, so a second root view never adds a second one.
     static func start(onChange: @escaping @MainActor () -> Void) {
-        guard isAvailable else { return }
-        NotificationCenter.default.addObserver(
+        changeHandler = onChange
+        guard isAvailable, observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
             object: store, queue: .main
         ) { _ in
             MainActor.assumeIsolated {
-                if pull() { onChange() }
+                if pull() { changeHandler?() }
             }
         }
         store.synchronize()
-        _ = pull()
+        if pull() { onChange() }
+    }
+
+    // MARK: - Places merge
+
+    /// A three-way merge by place id. `primary` supplies the order and, for a
+    /// place both lists hold, the version kept; `base` is the last list both
+    /// sides agreed on. A place only one side holds is a deletion by the other
+    /// side when `base` has it (dropped) and an addition by this side when it
+    /// does not (kept, the other list's additions slotted in at their own
+    /// positions). With no base yet, nothing counts as deleted: a first sync
+    /// is a union, never a loss.
+    nonisolated static func mergePlaces(primary: [Place], secondary: [Place], base: Set<String>?) -> [Place] {
+        let agreed = base ?? []
+        let primaryIDs = Set(primary.map(\.id))
+        let secondaryIDs = Set(secondary.map(\.id))
+        var merged = primary.filter { secondaryIDs.contains($0.id) || !agreed.contains($0.id) }
+        for (index, place) in secondary.enumerated()
+        where !primaryIDs.contains(place.id) && !agreed.contains(place.id) {
+            merged.insert(place, at: min(index, merged.count))
+        }
+        var seen = Set<String>()
+        return merged.filter { seen.insert($0.id).inserted }
+    }
+
+    private static func placesBase() -> Set<String>? {
+        UserDefaults.standard.stringArray(forKey: placesBaseKey).map(Set.init)
+    }
+
+    private static func recordPlacesBase(_ places: [Place]) {
+        UserDefaults.standard.set(places.map(\.id), forKey: placesBaseKey)
+    }
+
+    private static func decodePlaces(_ data: Data) -> [Place]? {
+        try? JSONDecoder().decode([Place].self, from: data)
+    }
+
+    private static func encodePlaces(_ places: [Place]) -> Data? {
+        try? JSONEncoder().encode(places)
     }
 }

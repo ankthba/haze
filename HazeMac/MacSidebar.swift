@@ -21,10 +21,6 @@ struct MacSidebar: View {
     @State private var searchTask: Task<Void, Never>?
     @FocusState private var searchFocused: Bool
 
-    /// The traffic lights sit on this column's top row, inset by the window's
-    /// empty title bar; the search field shares the row with them.
-    private static let trafficLightsWidth: CGFloat = 86
-
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
     private var showsResults: Bool { trimmedQuery.count >= 2 }
 
@@ -36,7 +32,9 @@ struct MacSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             searchField
-                .padding(.leading, Self.trafficLightsWidth)
+                // The traffic lights (or the iPad's window controls) sit on
+                // this column's top row; the search field shares it with them.
+                .padding(.leading, max(14, windows.windowControlsWidth))
                 .padding(.trailing, 14)
                 .padding(.top, MacDetail.titleRowTopPadding)
                 .padding(.bottom, 16)
@@ -62,6 +60,11 @@ struct MacSidebar: View {
         }
         .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
         .onChange(of: windows.searchFocusRequest) { searchFocused = true }
+        .onAppear {
+            guard windows.wantsSearchFocus else { return }
+            windows.wantsSearchFocus = false
+            searchFocused = true
+        }
     }
 
     // MARK: - Search
@@ -85,7 +88,7 @@ struct MacSidebar: View {
                     if let first = results.first { pick(first) }
                     else { scheduleSearch(query, immediately: true) }
                 }
-                .onExitCommand {
+                .onEscape {
                     query = ""
                     searchFocused = false
                 }
@@ -111,7 +114,13 @@ struct MacSidebar: View {
 
     private var currentLocationRow: some View {
         let denied = viewModel.locationManager.isDenied
-        let name = viewModel.locationManager.lastKnownPlace?.name ?? "Current Location"
+        var name = viewModel.locationManager.lastKnownPlace?.name ?? "Current Location"
+        #if DEBUG
+        // Screenshots must never carry the machine's own whereabouts.
+        if ProcessInfo.processInfo.arguments.contains("-hazeHideLocationName") {
+            name = "Current Location"
+        }
+        #endif
         let summary: PlaceSummaries.Summary? = {
             if viewModel.isShowingDeviceLocation, let bundle = viewModel.bundle {
                 return .init(temperature: bundle.current.temperature, code: bundle.current.code,
@@ -178,7 +187,7 @@ struct MacSidebar: View {
         sectionLabel("Results")
         if isSearching && results.isEmpty {
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
+                HazeSpinner(size: 22, ink: .white.opacity(0.7))
                 Text("Searching…")
                     .font(.serif(.caption, italic: true))
                     .foregroundStyle(.white.opacity(0.6))
@@ -301,6 +310,8 @@ private struct SidebarRow: View {
                         .font(.serif(.caption))
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
+                        // "England, United Kingdom" fits the column, a size down.
+                        .minimumScaleFactor(0.82)
                 }
             }
 

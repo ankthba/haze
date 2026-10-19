@@ -36,8 +36,9 @@ final class ScreenMetrics {
         }
     }
 
-    /// Called on rotation, and once per appearance in case the app launched
-    /// into an orientation the notification never announced.
+    /// Called on rotation, once per appearance in case the app launched into
+    /// an orientation the notification never announced, and whenever the
+    /// window changes size (a foldable opened or closed, a split resized).
     func refresh() {
         let newWidth = DeviceScreen.width
         let newInset = DeviceScreen.bottomSafeInset
@@ -93,6 +94,9 @@ enum DeviceScreen {
         let portrait = CGSize(width: min(size.width, size.height),
                               height: max(size.width, size.height))
         if let known = radiiByPortraitSize[portrait] { return known }
+        // iPads round their screens far more gently than iPhones (and a
+        // window in Split View or Stage Manager isn't the screen anyway).
+        if window.traitCollection.userInterfaceIdiom == .pad { return 18 }
 
         // Unknown device: square corners have no bottom inset; rounded ones
         // scale roughly with the screen's short edge.

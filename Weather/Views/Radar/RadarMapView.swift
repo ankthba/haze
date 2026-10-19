@@ -102,14 +102,7 @@ struct RadarMapView: RadarPlatformRepresentable {
         map.layoutMargins = UIEdgeInsets(top: 0, left: 12, bottom: 6, right: 12)
         #endif
 
-        map.setRegion(MKCoordinateRegion(
-            center: center,
-            span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span)
-        ), animated: false)
-
-        let marker = MKPointAnnotation()
-        marker.coordinate = center
-        map.addAnnotation(marker)
+        context.coordinator.frame(on: map, at: center, span: span)
 
         return map
     }
@@ -124,6 +117,10 @@ struct RadarMapView: RadarPlatformRepresentable {
         #endif
         context.coordinator.prefetcher = prefetcher
         context.coordinator.onCameraMoved = onCameraMoved
+        // SwiftUI hands the same MKMapView back when the card is rebuilt for
+        // another city, and a map only reads `center` when it's first made —
+        // so without this, every city's radar stayed framed on the first one.
+        context.coordinator.frame(on: map, at: center, span: span)
         context.coordinator.update(field: field, index: currentIndex, on: map)
         context.coordinator.applyReset(token: resetToken, on: map)
     }
@@ -149,6 +146,9 @@ struct RadarMapView: RadarPlatformRepresentable {
         /// screen. Cleared whenever the camera moves.
         private var requestedPaths: Set<RadarTilePath> = []
         private var settle: Task<Void, Never>?
+        /// The coordinate the map is currently framed on, so a rebuild for the
+        /// same place doesn't re-frame and a rebuild for a new one does.
+        private var framed: CLLocationCoordinate2D?
         /// The opening framing, captured once the map has been laid out — what
         /// "reset" returns to and what "moved" is measured against.
         private var homeRegion: MKCoordinateRegion?
@@ -158,6 +158,44 @@ struct RadarMapView: RadarPlatformRepresentable {
         init(tileAlpha: CGFloat, isInteractive: Bool) {
             self.tileAlpha = tileAlpha
             self.isInteractive = isInteractive
+        }
+
+        /// Point the map at a place, and do nothing at all if it's already
+        /// pointed there — on the interactive map this runs on every update,
+        /// and re-framing would yank the camera out from under a pan.
+        func frame(on map: MKMapView, at center: CLLocationCoordinate2D,
+                   span: CLLocationDegrees) {
+            if let framed,
+               abs(framed.latitude - center.latitude) < 0.0001,
+               abs(framed.longitude - center.longitude) < 0.0001 { return }
+            framed = center
+
+            // The last place's fence would clamp the camera short of this one.
+            if isInteractive {
+                map.setCameraBoundary(nil, animated: false)
+                map.setCameraZoomRange(nil, animated: false)
+            }
+            map.setRegion(MKCoordinateRegion(
+                center: center,
+                span: MKCoordinateSpan(latitudeDelta: span, longitudeDelta: span)
+            ), animated: false)
+
+            map.removeAnnotations(map.annotations)
+            let marker = MKPointAnnotation()
+            marker.coordinate = center
+            map.addAnnotation(marker)
+
+            // A new city means a new opening framing: what "reset" returns to,
+            // and what "moved" is measured against, both belong to this place.
+            homeRegion = nil
+            if isMoved {
+                isMoved = false
+                // And the reset button goes with the old framing (after this
+                // update, not during it).
+                let report = onCameraMoved
+                Task { @MainActor in report?(false) }
+            }
+            requestedPaths.removeAll()
         }
 
         func update(field: RadarField?, index: Int, on map: MKMapView) {
@@ -311,7 +349,14 @@ struct RadarMapView: RadarPlatformRepresentable {
         private func applyAlphas(on map: MKMapView) {
             for (index, overlay) in overlays {
                 guard let renderer = map.renderer(for: overlay) as? MKTileOverlayRenderer else { continue }
-                renderer.alpha = alpha(for: index)
+                let target = alpha(for: index)
+                guard renderer.alpha != target else { continue }
+                let wasHidden = renderer.alpha == 0
+                renderer.alpha = target
+                // A renderer first drawn invisible never fetched its tiles;
+                // shown now, it has to be asked to draw, or a paused radar
+                // sits on a bare map.
+                if wasHidden, target > 0 { renderer.setNeedsDisplay() }
             }
         }
 

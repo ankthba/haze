@@ -107,7 +107,7 @@ struct BottomStatusBar: View {
     /// its own side of the sun page.
     @ViewBuilder
     private var homeContent: some View {
-        let events = nextSunEvents
+        let events = Self.nextSunEvents(in: bundle)
         if events.isEmpty {
             // No sun times in the forecast (polar edge cases): fall back to
             // naming the place rather than an empty bar.
@@ -137,8 +137,7 @@ struct BottomStatusBar: View {
     }
 
     /// One event's half of the bar: icon, name with score, and when.
-    private func sunHalf(_ event: (kind: SunEvent.Kind, date: Date,
-                                   rating: SunQuality.Rating?)) -> some View {
+    private func sunHalf(_ event: UpcomingSun) -> some View {
         Button {
             Haptics.tap()
             onSunTap?(event.kind)
@@ -159,7 +158,7 @@ struct BottomStatusBar: View {
                         }
                     }
                     .lineLimit(1)
-                    Text("\(whenWord(for: event)) at \(Fmt.time(event.date, timezone: bundle.timezone))")
+                    Text("\(Self.whenWord(for: event, in: bundle)) at \(Fmt.time(event.date, timezone: bundle.timezone))")
                         .font(.serif(.caption2, italic: true))
                         .foregroundStyle(.white.opacity(0.7))
                         .lineLimit(1)
@@ -173,13 +172,15 @@ struct BottomStatusBar: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel(for: event))
+        .accessibilityLabel(Self.accessibilityLabel(for: event, in: bundle))
         .accessibilityHint("Shows sunrise and sunset quality ratings")
     }
 
+    /// One upcoming sun event and its verdict, where the forecast supports one.
+    typealias UpcomingSun = (kind: SunEvent.Kind, date: Date, rating: SunQuality.Rating?)
+
     /// "Tonight", "This morning", or "Tomorrow": the word before "at 7:44".
-    private func whenWord(for event: (kind: SunEvent.Kind, date: Date,
-                                      rating: SunQuality.Rating?)) -> String {
+    static func whenWord(for event: UpcomingSun, in bundle: WeatherBundle) -> String {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = bundle.timezone
         if cal.isDate(event.date, inSameDayAs: Date()) {
@@ -188,9 +189,8 @@ struct BottomStatusBar: View {
         return "Tomorrow"
     }
 
-    private func accessibilityLabel(for event: (kind: SunEvent.Kind, date: Date,
-                                                rating: SunQuality.Rating?)) -> String {
-        let when = "\(event.kind.rawValue) \(whenWord(for: event).lowercased()) at \(Fmt.time(event.date, timezone: bundle.timezone))"
+    static func accessibilityLabel(for event: UpcomingSun, in bundle: WeatherBundle) -> String {
+        let when = "\(event.kind.rawValue) \(whenWord(for: event, in: bundle).lowercased()) at \(Fmt.time(event.date, timezone: bundle.timezone))"
         if let rating = event.rating {
             return "\(when), rated \(rating.score) out of 100, \(rating.tier.rawValue)"
         }
@@ -209,8 +209,7 @@ struct BottomStatusBar: View {
 
     /// The next sunset and the next sunrise, in arrival order, each rated
     /// where the forecast can support it.
-    private var nextSunEvents: [(kind: SunEvent.Kind, date: Date,
-                                 rating: SunQuality.Rating?)] {
+    static func nextSunEvents(in bundle: WeatherBundle) -> [UpcomingSun] {
         let now = Date()
         let upcoming: [(Date, SunEvent.Kind)] = bundle.daily.prefix(2).flatMap { day -> [(Date, SunEvent.Kind)] in
             var events: [(Date, SunEvent.Kind)] = []
@@ -218,7 +217,7 @@ struct BottomStatusBar: View {
             if let sunset = day.sunset { events.append((sunset, .sunset)) }
             return events
         }
-        var next: [(kind: SunEvent.Kind, date: Date, rating: SunQuality.Rating?)] = []
+        var next: [UpcomingSun] = []
         for kind in [SunEvent.Kind.sunset, .sunrise] {
             if let date = upcoming.filter({ $0.1 == kind && $0.0 > now }).map(\.0).min() {
                 next.append((kind, date, SunQuality.rate(kind: kind, at: date, in: bundle)))

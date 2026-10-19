@@ -4,10 +4,12 @@
 //
 //  The page. On a wide window it's a spread: the hero (date, place, the big
 //  numeral, the brief, the next sun events) holds the left page while the cards
-//  scroll on the right, so the temperature never scrolls away from you. In a
-//  narrower window it folds back into the single column the iPhone uses. The
-//  floating controls at the top are the iPhone's: the locations button (here
-//  it folds the column away), the advisory pill, radar, and settings.
+//  scroll on the right, so the temperature never scrolls away from you. On an
+//  iPhone Duo opened like a book the spread is the book: the hero fills the
+//  near page and the gutter is the hinge. In a narrower window it folds back
+//  into the single column the iPhone uses. The floating controls at the top
+//  are the iPhone's: the locations button (here it folds the column away),
+//  the advisory pill, radar, and settings.
 //
 
 import SwiftUI
@@ -17,6 +19,10 @@ struct MacDetail: View {
     @Bindable var windows: MacWindows
 
     @State private var selectedDay: DayForecast?
+    @Environment(\.pageHinge) private var hinge
+    /// On the Duo the controls stand in the status bar's column instead;
+    /// the top row keeps only an advisory.
+    @Environment(\.controlRailEdge) private var railEdge
 
     /// The floating controls sit level with the traffic lights, which the
     /// window's empty unified title bar centres 26pt from the top.
@@ -69,59 +75,78 @@ struct MacDetail: View {
     /// The iPhone's floating top controls, in the same glass, one per job.
     private var topBar: some View {
         HStack {
-            Button {
-                Haptics.tap()
-                windows.sidebarVisible.toggle()
-            } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
+            if railEdge == nil {
+                Button {
+                    Haptics.tap()
+                    windows.sidebarVisible.toggle()
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .help(windows.sidebarVisible ? "Hide locations (⌃⌘S)" : "Show locations (⌃⌘S)")
+                .accessibilityLabel("Locations")
             }
-            .buttonStyle(CardButtonStyle())
-            .help(windows.sidebarVisible ? "Hide locations (⌃⌘S)" : "Show locations (⌃⌘S)")
-            .accessibilityLabel("Locations")
 
             // An advisory takes the whole span between the controls, at the
             // same height and in the same family, rather than pushing the page
-            // down or shrink-wrapping to its text.
+            // down or shrink-wrapping to its text. With a hinge down the page
+            // it stops short of the fold, on the hero's side: the span from
+            // the locations button (if the row has it) to the hinge, less the
+            // row's spacing.
             if !alerts.isEmpty {
-                AlertPill(alerts: alerts) { windows.showAlerts = true }
-                    .padding(.horizontal, 10)
+                if let hinge {
+                    AlertPill(alerts: alerts) { windows.showAlerts = true }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: max(0, hinge - leadingPadding
+                                             - (railEdge == nil ? 38 + 14 : 6)))
+                    Spacer(minLength: 0)
+                } else {
+                    AlertPill(alerts: alerts) { windows.showAlerts = true }
+                        .padding(.horizontal, 10)
+                }
             } else {
                 Spacer()
             }
 
-            Button {
-                Haptics.tap()
-                windows.toggle(.radar)
-            } label: {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(CardButtonStyle())
-            .disabled(viewModel.bundle == nil)
-            .help("Precipitation radar (⇧⌘R)")
-            .accessibilityLabel("Precipitation radar")
+            if railEdge == nil {
+                Button {
+                    Haptics.tap()
+                    windows.toggle(.radar)
+                } label: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .disabled(viewModel.bundle == nil)
+                .help("Precipitation radar (⇧⌘R)")
+                .accessibilityLabel("Precipitation radar")
 
-            Button {
-                Haptics.tap()
-                windows.toggle(.settings)
-            } label: {
-                Image(systemName: "thermometer.variable.and.figure")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
+                Button {
+                    Haptics.tap()
+                    windows.toggle(.settings)
+                } label: {
+                    Image(systemName: "thermometer.variable.and.figure")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .help("Settings (⌘,)")
+                .accessibilityLabel("Settings")
             }
-            .buttonStyle(CardButtonStyle())
-            .help("Settings (⌘,)")
-            .accessibilityLabel("Settings")
         }
         .foregroundStyle(.white)
-        // With the column folded away the traffic lights sit on this row,
-        // so the first button steps clear of them.
-        .padding(.leading, windows.sidebarVisible ? 22 : 86)
+        .padding(.leading, leadingPadding)
         .padding(.trailing, 22)
         .padding(.top, Self.titleRowTopPadding)
+    }
+
+    /// With the column folded away the traffic lights sit on the top row,
+    /// so the first button steps clear of them.
+    private var leadingPadding: CGFloat {
+        windows.sidebarVisible ? 22 : max(22, windows.windowControlsWidth)
     }
 }
 
@@ -132,6 +157,7 @@ struct MacWeatherPage: View {
     @Bindable var viewModel: WeatherViewModel
     @Bindable var windows: MacWindows
     @Binding var selectedDay: DayForecast?
+    @Environment(\.pageHinge) private var hinge
 
     /// Narrower than this and the spread folds into one column.
     private static let spreadMinimumWidth: CGFloat = 900
@@ -141,14 +167,25 @@ struct MacWeatherPage: View {
     private var condition: WeatherCondition { bundle.current.condition }
     private var nowcast: RainNowcast? { viewModel.nowcast }
     private var rainLikelyToday: Bool { viewModel.rainLikelyToday }
+    /// On the Duo the sun bar stands in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
 
     /// Height of the floating controls' row, kept clear at the top of the page.
     static let topInset: CGFloat = 56
 
     var body: some View {
         GeometryReader { geo in
-            if geo.size.width >= Self.spreadMinimumWidth {
-                spread
+            if let hinge, hinge < geo.size.width - 1 {
+                // Open like a book: a page each side of the hinge.
+                spread(heroWidth: hinge)
+            } else if hinge != nil {
+                // Only the near page is left, with a panel open on the far
+                // one: the hero holds still where it was, as the left page
+                // of a book does when you turn the right, instead of
+                // reflowing into a column.
+                hero
+            } else if geo.size.width >= Self.spreadMinimumWidth {
+                spread(heroWidth: Self.heroWidth)
             } else {
                 column
             }
@@ -158,10 +195,10 @@ struct MacWeatherPage: View {
 
     // MARK: Spread
 
-    private var spread: some View {
+    private func spread(heroWidth: CGFloat) -> some View {
         HStack(spacing: 0) {
             hero
-                .frame(width: Self.heroWidth)
+                .frame(width: heroWidth)
 
             Rectangle()
                 .fill(.white.opacity(0.14))
@@ -200,10 +237,12 @@ struct MacWeatherPage: View {
             Spacer(minLength: 0)
 
             // The next sunset and sunrise, each half a door to the sun page.
-            BottomStatusBar(bundle: bundle,
-                            homeSummary: nil,
-                            onReturnHome: {},
-                            onSunTap: { kind in windows.openSun(kind) })
+            if railEdge == nil {
+                BottomStatusBar(bundle: bundle,
+                                homeSummary: nil,
+                                onReturnHome: {},
+                                onSunTap: { kind in windows.openSun(kind) })
+            }
 
             Text(Fmt.updatedStamp(bundle.fetchedAt, timezone: bundle.timezone))
                 .font(.serif(.caption))
@@ -227,11 +266,13 @@ struct MacWeatherPage: View {
                     if viewModel.showDailyBrief {
                         DailyBriefCard(text: viewModel.briefText)
                     }
-                    BottomStatusBar(bundle: bundle,
-                                    homeSummary: nil,
-                                    onReturnHome: {},
-                                    onSunTap: { kind in windows.openSun(kind) })
-                        .padding(.top, 10)
+                    if railEdge == nil {
+                        BottomStatusBar(bundle: bundle,
+                                        homeSummary: nil,
+                                        onReturnHome: {},
+                                        onSunTap: { kind in windows.openSun(kind) })
+                            .padding(.top, 10)
+                    }
                 }
                 .padding(.bottom, -6)
 

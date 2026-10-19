@@ -1124,7 +1124,10 @@ nonisolated struct WeatherNextService {
             current: currentOut,
             hourly: hourly,
             daily: daily,
-            minutely15: nil
+            minutely15: nil,
+            // Google's instants become true wall-clock labels in the zone,
+            // so they are read back in the zone, not at one fixed offset.
+            stampsUseFixedOffset: false
         )
         return (response, tz)
     }

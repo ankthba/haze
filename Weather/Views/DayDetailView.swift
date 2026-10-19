@@ -20,6 +20,8 @@ struct DayDetailView: View {
     var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the close button stands in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
 
     @State private var selectedTemp: HourPoint?
     @State private var selectedPrecip: HourPoint?
@@ -65,11 +67,12 @@ struct DayDetailView: View {
             TopScrollBlur(maxRadius: 8, height: 72)
                 .allowsHitTesting(false)
 
-            topBar
+            if railEdge == nil { topBar }
         }
         .colorScheme(.dark)
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
+        .railItems(railEdge == nil ? [] : [.close { if let onClose { onClose() } else { dismiss() } }])
         .macSheetFrame()
     }
 
@@ -203,6 +206,7 @@ struct DayDetailView: View {
                         }
                     }
                 }
+                .inPlaceTime(timezone)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .hour, count: 6)) { value in
                         AxisGridLine().foregroundStyle(.white.opacity(0.07))
@@ -273,6 +277,7 @@ struct DayDetailView: View {
                         }
                     }
                 }
+                .inPlaceTime(timezone)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .hour, count: 6)) { value in
                         AxisGridLine().foregroundStyle(.white.opacity(0.07))

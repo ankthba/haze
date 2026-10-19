@@ -43,28 +43,32 @@ nonisolated enum PressureUnit: String, CaseIterable {
 enum Fmt {
     /// Set from Settings (persisted by the view model); formatters consult them.
     static var timeFormat: TimeFormat = .system
-    /// Set alongside the others from the view model. Read by the few
-    /// calculations whose coefficients are unit-specific (the dew point
-    /// recomputed when a stale reading is advanced to the current hour).
+    /// Set alongside the others from the view model, for display code that
+    /// needs the unit and has no bundle to ask. Models do not read it: a
+    /// bundle records the unit it was fetched in.
     static var temperatureUnit: TemperatureUnit = .fahrenheit
     static var temperatureUnitIsFahrenheit: Bool { temperatureUnit == .fahrenheit }
     static var precipUnit: PrecipUnit = .auto
     static var pressureUnit: PressureUnit = .hPa
 
+    // The helpers marked `nonisolated` are pure functions of their arguments,
+    // so models and services off the main actor can format with them; the
+    // rest read the settings above, which belong to the main actor.
+
     /// Rounded integer temperature, no degree symbol (the UI adds a styled one).
-    static func temp(_ value: Double) -> String {
+    nonisolated static func temp(_ value: Double) -> String {
         String(Int(value.rounded()))
     }
 
-    static func tempDegree(_ value: Double) -> String {
+    nonisolated static func tempDegree(_ value: Double) -> String {
         "\(Int(value.rounded()))°"
     }
 
-    static func percent(_ value: Double) -> String {
+    nonisolated static func percent(_ value: Double) -> String {
         "\(Int(value.rounded()))%"
     }
 
-    static func speed(_ value: Double) -> String {
+    nonisolated static func speed(_ value: Double) -> String {
         String(Int(value.rounded()))
     }
 
@@ -78,7 +82,7 @@ enum Fmt {
 
     /// Visibility arrives from the API in metres; shown as miles alongside °F,
     /// kilometres alongside °C.
-    static func visibility(_ meters: Double, unit: TemperatureUnit) -> String {
+    nonisolated static func visibility(_ meters: Double, unit: TemperatureUnit) -> String {
         if unit == .fahrenheit {
             let miles = meters / 1609.344
             return miles >= 10 ? "10+ mi" : String(format: "%.1f mi", miles)
@@ -91,6 +95,17 @@ enum Fmt {
         precipUnit.apiValue(temperatureUnit: unit) == "inch"
             ? String(format: "%.2f in", value)
             : String(format: "%.1f mm", value)
+    }
+
+    /// A snowfall total. Open-Meteo sends snowfall in the precipitation unit's
+    /// family, not the temperature's: inches when rain is in inches, else
+    /// centimetres. So the label follows the precipitation setting; read off
+    /// the temperature unit it called centimetres inches (and the reverse)
+    /// whenever the two settings were mixed.
+    static func snowfall(_ value: Double, unit: TemperatureUnit) -> String {
+        precipUnit.apiValue(temperatureUnit: unit) == "inch"
+            ? String(format: "%.1f in", value)
+            : String(format: "%.0f cm", value)
     }
 
     /// Building a `DateFormatter` costs far more than using one, and these are
@@ -142,7 +157,15 @@ enum Fmt {
     static func hour(_ date: Date, timezone: TimeZone) -> String {
         let f = formatter("hour", timezone: timezone) { f in
             switch timeFormat {
-            case .system:         f.setLocalizedDateFormatFromTemplate("ha")
+            // The template "ha" stays on a twelve-hour clock even where the
+            // day runs to 24 (en_GB), so "System" asks the locale which it is.
+            case .system:
+                let hours = f.locale.hourCycle
+                if hours == .oneToTwelve || hours == .zeroToEleven {
+                    f.setLocalizedDateFormatFromTemplate("ha")
+                } else {
+                    f.dateFormat = "HH"
+                }
             case .twelveHour:     f.dateFormat = "ha"
             case .twentyFourHour: f.dateFormat = "HH"
             }
@@ -155,6 +178,25 @@ enum Fmt {
             switch timeFormat {
             case .system:         f.timeStyle = .short
             case .twelveHour:     f.dateFormat = "h:mm a"
+            case .twentyFourHour: f.dateFormat = "HH:mm"
+            }
+        }
+        // The formatter puts a narrow no-break space before AM or PM, which
+        // some of the serif's weights don't carry: the fallback glyph opens a
+        // gap twice as wide as a word space. A plain no-break space reads the
+        // same in every weight.
+        return f.string(from: date).replacingOccurrences(of: "\u{202F}", with: "\u{00A0}")
+    }
+
+    /// The time without its AM or PM, for a place too narrow for it where
+    /// the context (a sunrise, a sunset) already says which half of the day.
+    static func clockTime(_ date: Date, timezone: TimeZone) -> String {
+        let f = formatter("clockTime", timezone: timezone) { f in
+            switch timeFormat {
+            case .system:
+                let hours = f.locale.hourCycle
+                f.dateFormat = (hours == .oneToTwelve || hours == .zeroToEleven) ? "h:mm" : "HH:mm"
+            case .twelveHour:     f.dateFormat = "h:mm"
             case .twentyFourHour: f.dateFormat = "HH:mm"
             }
         }
@@ -186,7 +228,7 @@ enum Fmt {
         "Updated \(time(date, timezone: timezone))"
     }
 
-    static func windDirectionLabel(_ degrees: Double) -> String {
+    nonisolated static func windDirectionLabel(_ degrees: Double) -> String {
         let dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
                     "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
         let index = Int((degrees / 22.5).rounded()) % 16
@@ -194,13 +236,13 @@ enum Fmt {
     }
 
     /// The index as people read it: a whole number, 0 to 11+.
-    static func uv(_ value: Double) -> String {
+    nonisolated static func uv(_ value: Double) -> String {
         String(Int(max(0, value).rounded()))
     }
 
     /// The WHO band for the index as displayed, so a 2.6 that prints as "3"
     /// reads "Moderate", not "Low".
-    static func uvLabel(_ value: Double) -> String {
+    nonisolated static func uvLabel(_ value: Double) -> String {
         switch max(0, value).rounded() {
         case ..<3: return "Low"
         case 3..<6: return "Moderate"

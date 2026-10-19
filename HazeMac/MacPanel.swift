@@ -9,7 +9,9 @@
 //
 
 import SwiftUI
+#if os(macOS)
 import AppKit
+#endif
 
 struct MacPanel: View {
     @Bindable var viewModel: WeatherViewModel
@@ -21,6 +23,8 @@ struct MacPanel: View {
     let canCollapse: Bool
 
     static let width: CGFloat = 460
+
+    @Environment(\.cardPresenter) private var cards
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -41,6 +45,14 @@ struct MacPanel: View {
                               isExpanded: isExpanded)
                         .id(bundle.place.id)
                 }
+            case .sun:
+                if let bundle = viewModel.bundle {
+                    SunEventsView(bundle: bundle, unit: viewModel.temperatureUnit,
+                                  initialKind: windows.sunEventsKind, voice: viewModel.voice,
+                                  onClose: { windows.closePanel() })
+                        // Tapping the other event in the rail turns to its side.
+                        .id("\(bundle.place.id)-\(windows.sunEventsKind)")
+                }
             }
         }
         .overlay(alignment: .leading) {
@@ -49,7 +61,8 @@ struct MacPanel: View {
         .background {
             // Escape closes the panel, like a sheet.
             Button("") { windows.closePanel() }
-                .keyboardShortcut(.cancelAction)
+                // A card over the panel takes Escape first.
+                .keyboardShortcut(cards?.card == nil ? .cancelAction : nil)
                 .opacity(0)
         }
     }
@@ -58,6 +71,7 @@ struct MacPanel: View {
 
 // MARK: - Window chrome
 
+#if os(macOS)
 /// Brings the traffic lights in from the corner onto the app's own top row,
 /// level with the floating buttons. AppKit pins them to a 28pt title bar; a
 /// title bar accessory makes that bar as tall as the row, and the buttons are
@@ -143,3 +157,4 @@ struct WindowChrome: NSViewRepresentable {
         }
     }
 }
+#endif

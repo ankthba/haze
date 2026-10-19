@@ -224,14 +224,49 @@ struct LocalTimeParserTests {
         #expect(parser.date(from: "not a date") == nil)
     }
 
-    @Test("Across the spring-forward gap, hours stay one real hour apart")
+    /// This used to assert the opposite: that "01:00" and "03:00" on the
+    /// spring-forward morning are one real hour apart, which is true of wall
+    /// clocks and false of Open-Meteo. A response fetched on the Saturday is
+    /// written at that day's -05:00 throughout, so it carries a "02:00" that
+    /// the zone says does not exist, and its "03:00" is 08:00 UTC, which the
+    /// zone shows as 04:00 EDT. Parsed in the zone, every hour after the
+    /// change landed an hour early.
+    @Test("Across the spring-forward gap, Open-Meteo's stamps keep their one offset")
     func dstTransition() throws {
-        // US DST 2026 begins 2026-03-08; 02:00 local does not exist.
+        // US DST 2026 begins 2026-03-08 at 02:00 local.
+        let parser = LocalTimeParser(timezone: tz, wireOffsetSeconds: -5 * 3600)
+        let one = try #require(parser.date(from: "2026-03-08T01:00"))
+        let two = try #require(parser.date(from: "2026-03-08T02:00"))
+        let three = try #require(parser.date(from: "2026-03-08T03:00"))
+        #expect(abs(two.timeIntervalSince(one) - 3600) < 1)
+        #expect(abs(three.timeIntervalSince(two) - 3600) < 1)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        // Shown on the zone's clock, the stamp after the change reads an hour on.
+        #expect(cal.component(.hour, from: three) == 4)
+    }
+
+    @Test("Without a wire offset the stamps are wall-clock time in the zone")
+    func wallClockStamps() throws {
+        // The WeatherNext adapter's convention: its "03:00" is 03:00 EDT.
         let parser = LocalTimeParser(timezone: tz)
         let before = try #require(parser.date(from: "2026-03-08T01:00"))
         let after = try #require(parser.date(from: "2026-03-08T03:00"))
-        // 01:00 EST -> 03:00 EDT is one real hour.
         #expect(abs(after.timeIntervalSince(before) - 3600) < 1)
+    }
+
+    @Test("A day that begins with a midnight DST jump still parses, at its first real hour")
+    func midnightTransitionDay() throws {
+        // Chile springs forward at midnight: 2026-09-06 has no 00:00.
+        let santiago = try #require(TimeZone(identifier: "America/Santiago"))
+        let parser = LocalTimeParser(timezone: santiago, wireOffsetSeconds: -4 * 3600)
+        let day = try #require(parser.date(from: "2026-09-06"))
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = santiago
+        #expect(cal.component(.day, from: day) == 6)
+        #expect(cal.startOfDay(for: day) == day)
+        // And a date that is not a date never rolls into the next month.
+        #expect(parser.date(from: "2026-02-31") == nil)
     }
 }
 

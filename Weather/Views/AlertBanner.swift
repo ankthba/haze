@@ -77,6 +77,8 @@ struct AlertDetailView: View {
     /// Set when shown as a card in the Mac window rather than a sheet.
     var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the close button stands in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
 
     var body: some View {
         ZStack {
@@ -98,17 +100,19 @@ struct AlertDetailView: View {
                                 .minimumScaleFactor(0.7)
                         }
                         Spacer(minLength: 12)
-                        Button {
-                            Haptics.tap()
-                            if let onClose { onClose() } else { dismiss() }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 16, weight: .semibold))
-                                .frame(width: 38, height: 38)
+                        if railEdge == nil {
+                            Button {
+                                Haptics.tap()
+                                if let onClose { onClose() } else { dismiss() }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .frame(width: 38, height: 38)
+                            }
+                            .buttonStyle(CardButtonStyle())
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityLabel("Close advisories")
                         }
-                        .buttonStyle(CardButtonStyle())
-                        .keyboardShortcut(.cancelAction)
-                        .accessibilityLabel("Close advisories")
                     }
 
                     ForEach(alerts) { alert in
@@ -123,6 +127,7 @@ struct AlertDetailView: View {
         }
         .colorScheme(.dark)
         .macSheetFrame()
+        .railItems(railEdge == nil ? [] : [.close("Close advisories") { if let onClose { onClose() } else { dismiss() } }])
     }
 
     private func advisory(_ alert: WeatherAlert) -> some View {

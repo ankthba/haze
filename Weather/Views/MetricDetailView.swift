@@ -114,6 +114,8 @@ struct MetricDetailView: View {
     var onClose: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the close button stands in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
     @State private var selected: HourPoint?
 
     private var timezone: TimeZone { bundle.timezone }
@@ -160,11 +162,12 @@ struct MetricDetailView: View {
             TopScrollBlur(maxRadius: 8, height: 72)
                 .allowsHitTesting(false)
 
-            topBar
+            if railEdge == nil { topBar }
         }
         .colorScheme(.dark)
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
+        .railItems(railEdge == nil ? [] : [.close { if let onClose { onClose() } else { dismiss() } }])
         .macSheetFrame()
     }
 
@@ -320,6 +323,7 @@ struct MetricDetailView: View {
                 }
             }
         }
+        .inPlaceTime(timezone)
         .chartXAxis {
             AxisMarks(values: .stride(by: .hour, count: 6)) { value in
                 AxisGridLine().foregroundStyle(.white.opacity(0.07))

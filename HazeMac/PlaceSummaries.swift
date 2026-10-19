@@ -37,12 +37,18 @@ final class PlaceSummaries {
     private static let key = "mac_sidebar_summaries_v1"
     /// How long a reading stays good enough for a glance in a list. Not
     /// private only because it is the default `snapshotMaxAge`.
-    static let freshFor: TimeInterval = 15 * 60
+    nonisolated static let freshFor: TimeInterval = 15 * 60
 
     private(set) var byPlace: [String: Summary] = [:]
     private var unit: TemperatureUnit?
     private var source: ForecastSource = .classic
     private var inFlight = false
+    /// A pass asked for while another was running. Dropping it lost exactly
+    /// the pass that mattered: flip °F to °C just after launch and the forced
+    /// refresh bounced off the launch pass, which went on writing Fahrenheit
+    /// readings (and flipping the stored unit back) for a quarter hour beside
+    /// a Celsius page. It runs as soon as the current pass stops.
+    private var pending: (places: [Place], units: WeatherCache.Units, force: Bool, snapshotMaxAge: TimeInterval)?
     private let service = WeatherService()
 
     init() {
@@ -57,11 +63,21 @@ final class PlaceSummaries {
 
     /// A full bundle just landed for this place; its numbers are the freshest
     /// anyone has.
+    ///
+    /// A WeatherNext page that fell back to Classic Haze (it carries a
+    /// notice) is still the answer to the source the sidebar is following,
+    /// so it never switches the sidebar's source and wipes every row.
     func note(_ bundle: WeatherBundle, unit: TemperatureUnit) {
-        adopt(unit: unit, source: bundle.source ?? .classic)
-        byPlace[bundle.place.id] = Summary(temperature: bundle.current.temperature,
-                                           code: bundle.current.code,
-                                           isDay: bundle.current.isDay,
+        let pageSource = bundle.sourceNotice != nil ? source : (bundle.source ?? .classic)
+        adopt(unit: unit, source: pageSource)
+        record(bundle)
+    }
+
+    private func record(_ bundle: WeatherBundle) {
+        let current = bundle.current
+        byPlace[bundle.place.id] = Summary(temperature: current.temperature,
+                                           code: current.code,
+                                           isDay: current.isDay,
                                            fetchedAt: bundle.fetchedAt)
         persist()
     }
@@ -76,24 +92,50 @@ final class PlaceSummaries {
     func refresh(places: [Place], units: WeatherCache.Units, force: Bool = false,
                  snapshotMaxAge: TimeInterval = PlaceSummaries.freshFor) async {
         adopt(unit: units.temperature, source: units.source)
-        guard !inFlight else { return }
+        guard !inFlight else {
+            // The newest request wins, and a forced one stays forced.
+            pending = (places, units, force || (pending?.force ?? false), snapshotMaxAge)
+            return
+        }
         inFlight = true
         defer { inFlight = false }
 
+        var next: (places: [Place], units: WeatherCache.Units, force: Bool, snapshotMaxAge: TimeInterval)?
+            = (places, units, force, snapshotMaxAge)
+        while let pass = next {
+            await run(pass.places, units: pass.units, force: pass.force,
+                      snapshotMaxAge: pass.snapshotMaxAge)
+            if Task.isCancelled { return }
+            next = pending
+            pending = nil
+        }
+    }
+
+    /// One pass, one place at a time. It stops the moment the units or the
+    /// source it was started for are no longer the sidebar's, so a reading in
+    /// the old unit is never filed beside the new one.
+    private func run(_ places: [Place], units: WeatherCache.Units, force: Bool,
+                     snapshotMaxAge: TimeInterval) async {
+        func isCurrent() -> Bool { units.temperature == unit && units.source == source }
         for place in places {
             if Task.isCancelled { return }
+            guard isCurrent() else { break }
             if !force, let known = byPlace[place.id],
                Date().timeIntervalSince(known.fetchedAt) < Self.freshFor { continue }
 
+            // Keyed by these very units, so the cache answers in them; filed
+            // without `note`, which would adopt the bundle's own source.
             if let cached = await WeatherCache.shared.bundle(for: place, units: units),
                Date().timeIntervalSince(cached.fetchedAt) < 2 * Self.freshFor {
-                note(cached, unit: units.temperature)
+                guard isCurrent() else { break }
+                record(cached)
                 continue
             }
 
             if let current = try? await service.fetchCurrentSummary(
                 for: place, temperatureUnit: units.temperature, source: units.source,
                 maxAge: snapshotMaxAge) {
+                guard isCurrent() else { break }
                 byPlace[place.id] = Summary(temperature: current.temperature,
                                             code: current.code,
                                             isDay: current.isDay,

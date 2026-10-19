@@ -253,7 +253,9 @@ nonisolated enum SunQuality {
     /// Two or three warm sentences about the event, the same editorial voice
     /// as the home screen's daily brief. Verdict first, then timing advice,
     /// then a garnish about the air; each sentence earns its place or is
-    /// dropped. Whimsy mode swaps the wording, not the structure.
+    /// dropped. Whimsy mode swaps the wording, not the structure. On the main
+    /// actor because the event time follows the user's 12/24-hour setting.
+    @MainActor
     static func narrative(kind: SunEvent.Kind,
                           rating: Rating,
                           eventDate: Date,

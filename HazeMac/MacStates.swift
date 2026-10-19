@@ -34,6 +34,9 @@ struct MacLoadingView: View {
                     .font(.serif(.title3, italic: true))
                     .foregroundStyle(.white.opacity(0.8))
 
+                HazeSpinner(size: 58, ink: .white.opacity(0.85))
+                    .padding(.top, 22)
+
                 Spacer()
 
                 Text(source.attributionLine)

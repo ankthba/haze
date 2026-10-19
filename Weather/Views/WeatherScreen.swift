@@ -36,10 +36,58 @@ struct WeatherScreen: View {
     @State private var selectedDay: DayForecast?
     @State private var showAlerts = false
     @State private var topBarOpacity: Double = 1
+    /// On the Duo the controls stand in the status bar's column instead;
+    /// the top row keeps only an advisory.
+    @Environment(\.controlRailEdge) private var railEdge
+
+    // Pull to refresh, hand-rolled so the indicator can be the app's own sun
+    // rather than the system's pinwheel; `.refreshable` gives no way to swap
+    // that view out.
+    /// How far past its top the page is dragged: the scroll view's own
+    /// overscroll, so nothing about the layout (a rotation, a fold, the
+    /// insets above the page) can make an ordinary scroll read as a pull.
+    @State private var pull: CGFloat = 0
+    /// Where the radar preview sits on the page, and how tall the page is:
+    /// the bar at the foot deepens its glass while a daytime map, nearly
+    /// white, scrolls beneath it.
+    @State private var radarCardFrame: CGRect?
+    @State private var pageHeight: CGFloat = 0
+    @State private var scrollIsIdle = true
+    @State private var fingerDown = false
+    /// The drag has gone far enough that letting go will refresh.
+    @State private var pullArmed = false
+    @State private var isRefreshing = false
+
+    /// How far the page must be dragged before letting go reloads.
+    private let pullThreshold: CGFloat = 78
+    /// The gap held open at the top of the page while the reload runs.
+    private let refreshWell: CGFloat = 64
+    private let pullSpinnerSize: CGFloat = 44
+    /// Coordinate space the drag is measured in.
+    private static let pageSpace = "hazePage"
 
     private var condition: WeatherCondition { bundle.current.condition }
 
     private var activeAlerts: [WeatherAlert] { bundle.alerts ?? [] }
+
+    /// How deep the foot bar's glass should sit: in step with how much of a
+    /// daytime radar map is under it. The bar's band runs from 62pt above
+    /// the page's bottom edge to 14pt below it (it sits in the home
+    /// indicator's inset); the map starts under the card's label row.
+    private var statusBarShade: Double {
+        guard bottomInset > 0, bundle.current.isDay, let card = radarCardFrame,
+              pageHeight > 0 else { return 0 }
+        let barTop = pageHeight - 62
+        let barBottom = pageHeight + 14
+        let overlap = min(card.maxY, barBottom) - max(card.minY + 30, barTop)
+        return 0.34 * max(0, min(1, overlap / 28))
+    }
+
+    /// Room held at the top of the page for the floating controls. On the
+    /// Duo the row holds only an advisory, so without one it closes up.
+    private var topControlsHeight: CGFloat {
+        railEdge != nil && activeAlerts.isEmpty ? 4 : 44
+    }
 
     // Rain timing, the brief's prose, and today's rain likelihood are derived
     // once per reading by the view model; computing them here made every
@@ -138,11 +186,33 @@ struct WeatherScreen: View {
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 12)
+                // The well the sun sits in while a reload runs. It's padding on
+                // the content, not a safe-area inset, so opening it never moves
+                // the edge the drag is measured against — this outermost frame.
+                .padding(.top, isRefreshing ? refreshWell : 0)
+                .overlay(alignment: .top) { pullIndicator }
             }
             .scrollIndicators(.hidden)
-            .refreshable {
-                await viewModel.reload(userInitiated: true)
-                Haptics.success()
+            .onScrollPhaseChange { _, phase in
+                let down = (phase == .tracking || phase == .interacting)
+                // A fresh drag starts unarmed; letting go past the mark reloads.
+                if down, !fingerDown { pullArmed = false }
+                if !down, fingerDown, pullArmed { beginRefresh() }
+                fingerDown = down
+                scrollIsIdle = (phase == .idle)
+                // Nothing fires a geometry change once the page is still, so
+                // the last sample of a spring settling would otherwise stand as
+                // the resting distance — and it can be most of the threshold.
+                // A settled scroll view is not held past its top, by definition.
+                if scrollIsIdle, !isRefreshing { pull = 0 }
+            }
+            // VoiceOver never pulls the page, so it gets the plain verb the
+            // system's own refresh control used to supply.
+            .accessibilityAction(named: Text("Refresh")) { beginRefresh() }
+            .onScrollGeometryChange(for: CGFloat.self) {
+                max(0, -($0.contentOffset.y + $0.contentInsets.top))
+            } action: { _, overscroll in
+                trackPull(overscroll)
             }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
                 // Fade the top controls out the moment the page starts to scroll.
@@ -154,7 +224,7 @@ struct WeatherScreen: View {
             // Reserve room for the floating controls without drawing them inside
             // the scroll view, so the progressive top blur can sit *beneath* the
             // (still-sharp) buttons.
-            .safeAreaInset(edge: .top) { Color.clear.frame(height: 44) }
+            .safeAreaInset(edge: .top) { Color.clear.frame(height: topControlsHeight) }
             // And room at the foot for the city panel, so the last card can
             // always be scrolled clear of it.
             .safeAreaInset(edge: .bottom) {
@@ -164,16 +234,32 @@ struct WeatherScreen: View {
             // Content eases into a progressive blur at both screen edges: sharp in
             // the middle, dissolving softly into the status bar above and refracting
             // into the sky below (the bottom band hugs the rounded bezel corners).
-            TopScrollBlur(maxRadius: 8, height: 72)
+            //
+            // The Duo's outer screen is short, and its controls stand in the
+            // rail rather than over the page's ends, so there the bands are
+            // only deep enough to soften the screen's edge: the page reads
+            // right down to the corners.
+            TopScrollBlur(maxRadius: 8, height: railEdge == nil ? 72
+                          : (activeAlerts.isEmpty ? 26 : 62))
                 .allowsHitTesting(false)
 
-            BottomBezelBlur(maxRadius: 8, height: 96, middleDrop: 48)
-                .allowsHitTesting(false)
+            if railEdge == nil {
+                BottomBezelBlur(maxRadius: 8, height: 96, middleDrop: 48)
+                    .allowsHitTesting(false)
+            } else {
+                BottomBezelBlur(maxRadius: 5, height: 40, middleDrop: 14)
+                    .allowsHitTesting(false)
+            }
 
             // Floating top controls, kept crisp above the blur.
             topBar
 
         }
+        .coordinateSpace(.named(Self.pageSpace))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            pageHeight = height
+        }
+        .preference(key: StatusBarShadeKey.self, value: statusBarShade)
         .animation(.spring(response: 0.45, dampingFraction: 0.85),
                    value: bundle.place.id)
         .colorScheme(.dark)
@@ -186,9 +272,61 @@ struct WeatherScreen: View {
                           bundle: bundle,
                           unit: viewModel.temperatureUnit,
                           speedUnit: viewModel.speedUnit)
+                .railSheetRoot()
         }
         .sheet(isPresented: $showAlerts) {
             AlertDetailView(alerts: activeAlerts)
+                .railSheetRoot()
+        }
+    }
+
+    /// The sun the drag raises: pinned to the top of the page's content, so it
+    /// rides down with the rubber band and sits in the well while the reload
+    /// runs. Under the finger it's the finger that moves it; once the page is
+    /// let go, the clock takes over and it crosses on its own.
+    @ViewBuilder
+    private var pullIndicator: some View {
+        let h = HazeSpinner.height(for: pullSpinnerSize)
+        HazeSpinner(size: pullSpinnerSize,
+                    phase: isRefreshing ? nil : 0.5 * min(1, pull / pullThreshold))
+            // Gated on the finger, not just on the distance: at rest there is
+            // nothing to report, so nothing shows, whatever the arithmetic says.
+            .opacity(isRefreshing ? 1
+                     : fingerDown ? min(1, pull / (pullThreshold * 0.4)) : 0)
+            // Pulling, the gap opens *above* the content; refreshing, the well
+            // is part of the content and the sun centres inside it.
+            .offset(y: isRefreshing ? (refreshWell - h) / 2 : -(pull + h) / 2)
+            .animation(.spring(response: 0.32, dampingFraction: 0.82), value: isRefreshing)
+    }
+
+    /// How far the top of the page has travelled below where it rests.
+    private func trackPull(_ overscroll: CGFloat) {
+        pull = overscroll
+
+        guard fingerDown, !isRefreshing else { return }
+        if !pullArmed, pull >= pullThreshold {
+            pullArmed = true
+            Haptics.tap()
+        } else if pullArmed, pull < pullThreshold * 0.6 {
+            // Dragged back up: the reader changed their mind.
+            pullArmed = false
+        }
+    }
+
+    private func beginRefresh() {
+        guard !isRefreshing else { return }
+        pullArmed = false
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) { isRefreshing = true }
+        Task {
+            await viewModel.reload(userInitiated: true)
+            Haptics.success()
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.85)) { isRefreshing = false }
+            // The sun is spent: a finger landing on the page next mustn't
+            // raise a ghost of it from the last pull's distance.
+            pull = 0
+            // The spinner is decoration; VoiceOver hears the outcome instead.
+            AccessibilityNotification.Announcement(
+                "Updated \(Fmt.time(Date(), timezone: bundle.timezone))").post()
         }
     }
 
@@ -230,6 +368,12 @@ struct WeatherScreen: View {
                                  isDay: bundle.current.isDay) {
                     showRadar = true
                 }
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named(Self.pageSpace))
+                } action: { frame in
+                    radarCardFrame = frame
+                }
+                .onDisappear { radarCardFrame = nil }
             }
         case .details:
             DetailsSection(bundle: bundle,
@@ -243,15 +387,17 @@ struct WeatherScreen: View {
 
     private var topBar: some View {
         HStack {
-            Button {
-                showSearch = true
-            } label: {
-                Image(systemName: "list.bullet")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
+            if railEdge == nil {
+                Button {
+                    showSearch = true
+                } label: {
+                    Image(systemName: "list.bullet")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .accessibilityLabel("Locations")
             }
-            .buttonStyle(CardButtonStyle())
-            .accessibilityLabel("Locations")
 
             // An advisory takes the whole span between the controls, at the
             // same height and in the same family, rather than pushing the page
@@ -263,30 +409,40 @@ struct WeatherScreen: View {
                 Spacer()
             }
 
-            Button {
-                showRadar = true
-            } label: {
-                Image(systemName: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(CardButtonStyle())
-            .accessibilityLabel("Precipitation radar")
+            if railEdge == nil {
+                Button {
+                    showRadar = true
+                } label: {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .accessibilityLabel("Precipitation radar")
 
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "thermometer.variable.and.figure")
-                    .font(.system(size: 18, weight: .semibold))
-                    .frame(width: 38, height: 38)
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "thermometer.variable.and.figure")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 38, height: 38)
+                }
+                .buttonStyle(CardButtonStyle())
+                .accessibilityLabel("Settings")
             }
-            .buttonStyle(CardButtonStyle())
-            .accessibilityLabel("Settings")
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 22)
         .padding(.top, 4)
         .opacity(topBarOpacity)
         .allowsHitTesting(topBarOpacity > 0.1)
+    }
+}
+
+/// The foot bar's glass depth, which the page knows from what's under it.
+struct StatusBarShadeKey: PreferenceKey {
+    static let defaultValue: Double = 0
+    static func reduce(value: inout Double, nextValue: () -> Double) {
+        value = max(value, nextValue())
     }
 }

@@ -35,11 +35,18 @@ struct GlassSurface<S: InsettableShape>: View {
     /// Frost strength; prominent controls use a higher value.
     var frost: Double = 0.10
     var blurRadius: CGFloat = 12
+    /// Over something bright (a daytime map) the glass deepens, so white
+    /// type and glyphs on it still read.
+    @Environment(\.glassShade) private var shade
 
     var body: some View {
         ZStack {
             BackdropBlurView(radius: blurRadius)
                 .clipShape(shape)
+
+            if shade > 0 {
+                shape.fill(.black.opacity(shade))
+            }
 
             shape.fill(.ultraThinMaterial)
                 .environment(\.colorScheme, .light)
@@ -258,4 +265,24 @@ struct SkyReadable: ViewModifier {
 
 extension View {
     func skyReadable() -> some View { modifier(SkyReadable()) }
+}
+
+private struct GlassShadeKey: EnvironmentKey {
+    static let defaultValue: Double = 0
+}
+
+/// How deep the glass sits over what's behind it: 0 over the sky, more over
+/// a map, where the backdrop can be nearly white.
+struct GlassShadePreference: PreferenceKey {
+    static let defaultValue: Double = 0
+    static func reduce(value: inout Double, nextValue: () -> Double) {
+        value = max(value, nextValue())
+    }
+}
+
+extension EnvironmentValues {
+    var glassShade: Double {
+        get { self[GlassShadeKey.self] }
+        set { self[GlassShadeKey.self] = newValue }
+    }
 }

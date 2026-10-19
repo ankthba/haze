@@ -47,7 +47,7 @@ struct RadarPreviewCard: View {
                                 .font(.serif(.footnote))
                                 .foregroundStyle(.white.opacity(0.55))
                         } else {
-                            ProgressView().tint(.white.opacity(0.7))
+                            HazeSpinner(size: 34, ink: .white.opacity(0.7))
                         }
                     }
                 }
@@ -65,6 +65,11 @@ struct RadarPreviewCard: View {
         .task(id: place.id) {
             guard loadedPlaceID != place.id else { return }
             failed = false
+            // One city's echoes are not another's: drop the last place's field
+            // rather than leaving its weather on screen under this place's name,
+            // and forget whose it was, so coming back reloads it.
+            field = nil
+            loadedPlaceID = nil
             // Detailed radar only — no costly forecast-grid fetch on the home feed.
             do {
                 field = try await RadarService().buildField(center: place.coordinate,

@@ -54,8 +54,12 @@ struct RainNowcast {
                         now: Date = Date(),
                         wetThreshold: Double) -> RainNowcast? {
         guard let minutely, !minutely.isEmpty else { return nil }
-        // Steps cover [date, date+15min); keep the one in progress and later.
-        let steps = minutely.filter { $0.date.addingTimeInterval(15 * 60) > now }
+        // Steps cover [date, date+15min): MinutePoint dates a step by its
+        // start, the parse having moved Open-Meteo's end-of-step stamp back
+        // (its amounts are the sum over the preceding fifteen minutes, and
+        // read as starts they announced rain a quarter hour late). Keep the
+        // step in progress and everything after it.
+        let steps = minutely.filter { $0.date.addingTimeInterval(MinutePoint.step) > now }
         guard steps.count >= 2 else { return nil }
 
         let wet = steps.map { $0.precipitation >= wetThreshold }
@@ -94,8 +98,9 @@ struct RainNowcast {
 /// standfirst. Restraint is the design: each sentence earns its place or is
 /// dropped. Whimsy mode warms the wording, never the restraint.
 enum DailyBrief {
-    /// `usesFahrenheit` picks the dew-point comfort threshold and snow-unit
-    /// label; the bundle's numbers arrive in the user's own units.
+    /// `usesFahrenheit` picks the dew-point comfort threshold and, with the
+    /// precipitation setting, the snow-unit label; the bundle's numbers
+    /// arrive in the user's own units.
     static func compose(bundle: WeatherBundle,
                         nowcast: RainNowcast?,
                         usesFahrenheit: Bool = true,
@@ -123,9 +128,9 @@ enum DailyBrief {
     private static func snowSentence(bundle: WeatherBundle, usesFahrenheit: Bool,
                                      voice: Voice) -> String? {
         guard let snow = bundle.today?.snowfallSum, snow > 0.2 else { return nil }
-        let amount = usesFahrenheit
-            ? String(format: "%.1f in", snow)
-            : String(format: "%.0f cm", snow)
+        // Labelled from the precipitation setting, which is the unit
+        // Open-Meteo sent the total in (see Fmt.snowfall).
+        let amount = Fmt.snowfall(snow, unit: usesFahrenheit ? .fahrenheit : .celsius)
         return voice.pick("Snow totals near \(amount) by tonight.",
                           whimsy: "About \(amount) of snow piling up by tonight.")
     }
@@ -134,7 +139,7 @@ enum DailyBrief {
     private static func uvSentence(bundle: WeatherBundle, now: Date, timezone: TimeZone,
                                    voice: Voice) -> String? {
         let strong = bundle.hourly.filter {
-            Fmt.isToday($0.date, timezone: timezone) && $0.uvIndex >= 8
+            isSameDay($0.date, as: now, timezone: timezone) && $0.uvIndex >= 8
         }
         guard let first = strong.first, let last = strong.last,
               last.date > now else { return nil }
@@ -224,7 +229,18 @@ enum DailyBrief {
 
         // Otherwise: the first likely-rain hour left today, if any.
         let todays = bundle.hourly.filter {
-            Fmt.isToday($0.date, timezone: timezone) && $0.date > now
+            isSameDay($0.date, as: now, timezone: timezone) && $0.date > now
+        }
+        // Already coming down: "rain becomes likely" would contradict the
+        // opening, so the outlook says when it lets up instead.
+        if condition.isWet {
+            if let dry = todays.first(where: { $0.precipitationProbability < 30 }) {
+                let by = Fmt.hour(dry.date, timezone: timezone)
+                return voice.pick("\(opening), easing by \(by).",
+                                  whimsy: "\(opening), letting up by \(by).")
+            }
+            return voice.pick("\(opening), and it stays wet through the rest of the day.",
+                              whimsy: "\(opening), and it's settled in for the day.")
         }
         if let firstRain = todays.first(where: { $0.precipitationProbability >= 55 }) {
             let near = Fmt.hour(firstRain.date, timezone: timezone)
@@ -247,8 +263,28 @@ enum DailyBrief {
             return voice.pick("\(opening), heading for \(high) by \(by).",
                               whimsy: "\(opening), working up to \(high) by \(by).")
         }
-        return voice.pick("\(opening) through the rest of the day.",
-                          whimsy: "\(opening), and that's the whole plan for the day.")
+        // "Through the rest of the day" said at midnight, or after an opening
+        // that already drifts "through" something, reads wrong.
+        let isNight = !condition.isDay
+        let rest = isNight ? "the night" : "the day"
+        if opening.contains(" through ") {
+            return voice.pick("\(opening), and so it stays for \(rest).",
+                              whimsy: "\(opening), and that's the whole plan for \(rest).")
+        }
+        return voice.pick("\(opening) through the rest of \(rest).",
+                          whimsy: "\(opening), and that's the whole plan for \(rest).")
+    }
+
+    /// "Today" is the day holding `now` on the place's calendar, never the
+    /// wall clock's: the brief is composed for the moment the caller names.
+    /// Asking `Fmt.isToday` here made a brief composed for any other moment
+    /// (the tests' fixed noon, once that date had passed) find none of its
+    /// day's hours, and the UV window and the rain timing silently dropped
+    /// out of it.
+    private static func isSameDay(_ date: Date, as now: Date, timezone: TimeZone) -> Bool {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timezone
+        return cal.isDate(date, inSameDayAs: now)
     }
 
     private static func openingPhrase(for condition: WeatherCondition, voice: Voice) -> String {
@@ -262,8 +298,9 @@ enum DailyBrief {
                 ? voice.pick("Mostly clear", whimsy: "Blue, with a stray cloud or two")
                 : voice.pick("A mostly clear night", whimsy: "A clear night, one or two clouds out late")
         case .partlyCloudy:
-            return voice.pick("Sun through drifting cloud",
-                              whimsy: "Clouds wandering past the sun")
+            return condition.isDay
+                ? voice.pick("Sun through drifting cloud", whimsy: "Clouds wandering past the sun")
+                : voice.pick("Broken cloud overnight", whimsy: "Clouds wandering past the moon")
         case .overcast:
             return voice.pick("A gray, covered sky",
                               whimsy: "A gray blanket over everything")

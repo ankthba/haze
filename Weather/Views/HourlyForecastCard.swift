@@ -13,6 +13,9 @@ struct HourlyForecastCard: View {
     private var hours: [HourPoint] { bundle.upcomingHours }
 
     var body: some View {
+        // "Now" is the hero's own reading (the station's, in the US), not the
+        // forecast for the top of the hour, so the two never disagree.
+        let current = bundle.current
         GlassCard {
             VStack(alignment: .leading, spacing: 18) {
                 CardLabel(systemImage: "clock", title: "Hourly Forecast")
@@ -22,7 +25,7 @@ struct HourlyForecastCard: View {
                         ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
                             HourColumn(hour: hour,
                                        timezone: bundle.timezone,
-                                       isNow: index == 0)
+                                       now: index == 0 ? current : nil)
                         }
                     }
                     .padding(.horizontal, 2)
@@ -38,7 +41,12 @@ struct HourlyForecastCard: View {
 private struct HourColumn: View {
     let hour: HourPoint
     let timezone: TimeZone
-    let isNow: Bool
+    /// The current reading, for the first column; nil for the hours after.
+    let now: CurrentWeather?
+
+    private var isNow: Bool { now != nil }
+    private var condition: WeatherCondition { now?.condition ?? hour.condition }
+    private var temperature: Double { now?.temperature ?? hour.temperature }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -46,7 +54,7 @@ private struct HourColumn: View {
                 .font(.serif(.subheadline, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.8))
 
-            Image(systemName: hour.condition.symbolName)
+            Image(systemName: condition.symbolName)
                 .symbolRenderingMode(.multicolor)
                 .font(.system(size: 22))
                 .frame(height: 26)
@@ -60,7 +68,7 @@ private struct HourColumn: View {
                     .font(.serif(size: 13, weight: .semibold))
             }
 
-            Text(Fmt.tempDegree(hour.temperature))
+            Text(Fmt.tempDegree(temperature))
                 .font(.serif(.title3))
                 .foregroundStyle(.white)
         }
@@ -73,11 +81,11 @@ private struct HourColumn: View {
 
     private var accessibilityText: String {
         var parts = [isNow ? "Now" : Fmt.hour(hour.date, timezone: timezone),
-                     hour.condition.description]
+                     condition.description]
         if hour.precipitationProbability >= 10 {
             parts.append("\(Fmt.percent(hour.precipitationProbability)) chance of precipitation")
         }
-        parts.append(Fmt.tempDegree(hour.temperature))
+        parts.append(Fmt.tempDegree(temperature))
         return parts.joined(separator: ", ")
     }
 }

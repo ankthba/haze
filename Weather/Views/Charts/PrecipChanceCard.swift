@@ -68,6 +68,7 @@ struct PrecipChanceCard: View {
                         }
                     }
                 }
+                .inPlaceTime(bundle.timezone)
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .hour, count: 6)) { value in
                         AxisGridLine().foregroundStyle(.white.opacity(0.07))

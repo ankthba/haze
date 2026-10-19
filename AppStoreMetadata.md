@@ -1,6 +1,6 @@
 # Haze: App Store Connect metadata
 
-Paste these into App Store Connect → your app → the **2.1** version page.
+Paste these into App Store Connect → your app → the **3.0** version page.
 
 ## Name (max 30)
 Haze
@@ -27,16 +27,32 @@ Features
 - Sunrise and sunset quality ratings, with optional alerts when a beautiful one is on the way
 - A sunrise and sunset arc you can scrub across the day, with a sun that glows from gold to deep amber
 - A daily brief in the app's editorial voice, plus rain, advisory, and morning notifications
-- A full Apple Watch app and complications, set in the same serif style
+- Made for iPhone, iPhone Duo, iPad and Mac, with a full Apple Watch app and complications, all in the same serif style
 - Wind compass, UV index, humidity, pressure, cloud cover, precipitation, dew point, and US air quality
 - A matching home-screen widget (small and medium) that refreshes on its own
 - Saved locations and your current location, with support for cities and airports across the world
-- iCloud sync, so places and settings follow to a new phone
 - Switch between F/C and mph/km per hour
 
 Haze is built to be quiet and beautiful. Weather you actually enjoy looking at.
 
 Weather data by Open-Meteo.
+
+## What's New (release notes for 3.0)
+Haze 3.0 comes to every screen you own.
+
+Haze for iPad: at full width, your places sit in a column beside a spread of the forecast, with the radar and Settings in a panel at the side. In Slide Over it becomes the iPhone page.
+
+Haze for Mac: the same sky and serif in one window, the temperature in the menu bar, and keys for everything.
+
+Haze for Apple Watch: the watch app and complications now arrive with the iPhone app and stay current on their own.
+
+Made for iPhone Duo: opened like a book, the forecast holds one page and the sun or the radar the other. Every control stands in the column beside the status bar.
+
+Numbers that agree everywhere: the main screen, the hourly forecast, your saved places, widgets, the watch and Siri now show the same current temperature, and widgets stay up to date without opening the app.
+
+Accuracy fixes: sunrise, sunset and every hour after a clock change are no longer an hour off. Alerts fire in your city's own time. Rain timing is no longer 15 minutes late, and snow totals use your chosen unit.
+
+Controls stay readable over the daytime radar map, and the weather summary no longer promises rain while it's already raining.
 
 ## What's New (release notes for 2.1)
 Haze 2.1 has an array of bug fixes and improvements.

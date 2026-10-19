@@ -20,6 +20,19 @@ struct SettingsView: View {
 
     @Bindable var prefs = UIPrefs.shared
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the close (and grow) buttons stand in the rail.
+    @Environment(\.controlRailEdge) private var railEdge
+    @Environment(\.cardPresenter) private var cards
+
+    private var railItems: [RailItem] {
+        guard railEdge != nil else { return [] }
+        guard inPanel else { return [.close { dismiss() }] }
+        var items: [RailItem] = [.close("Close Settings") { onClose?() }]
+        if let onToggleExpand {
+            items.append(.expand(isExpanded: isExpanded, action: onToggleExpand))
+        }
+        return items
+    }
 
     /// What the system has queued, and whether it will deliver any of it.
     @State private var pendingNotifications: [(id: String, fires: Date)] = []
@@ -94,7 +107,7 @@ struct SettingsView: View {
                     // the window, which would spread a panel's content across
                     // the whole window; the glass controls there have no wide
                     // intrinsic size, so the plain frame is enough.)
-                    .pinnedToContainerWidth()
+                    .pinnedToContainerWidth(inPanel: inPanel)
                 }
                 .scrollIndicators(.hidden)
                 .safeAreaInset(edge: .top) {
@@ -112,12 +125,19 @@ struct SettingsView: View {
             TopScrollBlur(maxRadius: 8, height: 72)
                 .allowsHitTesting(false)
 
-            #if os(iOS)
-            topBar
-            #else
-            if inPanel { panelHeader }
-            #endif
+            // In the Mac's (or the wide iPad's) side panel the controls are
+            // the panel's; as an iPhone sheet, a close button.
+            if railEdge != nil {
+                // The iPhone Duo: the controls stand in the rail.
+            } else if inPanel {
+                panelHeader
+            } else {
+                #if os(iOS)
+                topBar
+                #endif
+            }
         }
+        .railItems(railItems)
         .colorScheme(.dark)
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
@@ -187,7 +207,8 @@ struct SettingsView: View {
                         .frame(width: 38, height: 38)
                 }
                 .buttonStyle(CardButtonStyle())
-                .keyboardShortcut(.cancelAction)
+                // A card over the panel takes Escape first.
+                .keyboardShortcut(cards?.card == nil ? .cancelAction : nil)
                 .help("Close (Esc)")
             }
             .foregroundStyle(.white)
@@ -730,9 +751,11 @@ struct SettingsView: View {
                 Divider().overlay(Color.white.opacity(0.12))
                 settingToggle("Radar plays automatically", isOn: $viewModel.radarAutoplay)
                 Divider().overlay(Color.white.opacity(0.12))
-                settingToggle(Platform.isMac ? "Trackpad feedback" : "Haptic feedback",
-                              isOn: $viewModel.hapticsEnabled)
-                Divider().overlay(Color.white.opacity(0.12))
+                if Platform.hasHaptics {
+                    settingToggle(Platform.isMac ? "Trackpad feedback" : "Haptic feedback",
+                                  isOn: $viewModel.hapticsEnabled)
+                    Divider().overlay(Color.white.opacity(0.12))
+                }
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Refresh while open")

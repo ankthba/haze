@@ -36,10 +36,13 @@ enum RainAlertsService {
     // MARK: - Lifecycle
 
     #if os(iOS)
-    /// Must run before the app finishes launching.
+    /// Must run before the app finishes launching. The handler runs on the
+    /// main queue: the closure is main-actor isolated (so is everything it
+    /// calls), and with `using: nil` the system ran it on a background queue
+    /// of its own, a main-actor closure off the main thread.
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier,
-                                        using: nil) { task in
+                                        using: .main) { task in
             guard let refresh = task as? BGAppRefreshTask else { return }
             handle(refresh)
         }
@@ -68,9 +71,9 @@ enum RainAlertsService {
 
     #if os(iOS)
     /// Queue the next background check. Called when the app backgrounds and
-    /// after each background run.
+    /// after each background run. Queued whether or not alerts are on: the
+    /// same run keeps the widgets and the watch current.
     static func scheduleNextCheck() {
-        guard isEnabled else { return }
         let request = BGAppRefreshTaskRequest(identifier: taskIdentifier)
         request.earliestBeginDate = Date(timeIntervalSinceNow: 20 * 60)
         try? BGTaskScheduler.shared.submit(request)
@@ -98,18 +101,28 @@ enum RainAlertsService {
     /// One cheap fetch for the device place; fires at most one rain and one
     /// alert notification per run.
     static func runCheck() async {
-        guard isEnabled,
-              let place = LocationManager.rememberedDevicePlace() else { return }
+        // The background allowance: a place resolved up to a week ago still
+        // stands, so the checks keep running for someone who has not opened
+        // the app today (see LocationManager.backgroundMaxAge).
+        guard let place = LocationManager.rememberedDevicePlace(maxAge: LocationManager.backgroundMaxAge)
+        else { return }
+        #if os(macOS)
+        // The Mac has no widgets or Live Activities to keep current, so with
+        // alerts off there is nothing here for it to do.
+        guard isEnabled else { return }
+        #endif
 
         // Exactly two requests: the minimal nowcast and the alerts feed, not
         // the full extras fetch, whose AQI + station chain would be discarded.
-        async let minutely = fetchMinutely(place: place)
-        async let alerts = WeatherService().fetchAlerts(place: place)
+        async let minutelyFetch = fetchMinutely(place: place)
+        async let alertsFetch = WeatherService().fetchAlerts(place: place)
+        let minutely = await minutelyFetch
+        let alerts = await alertsFetch
 
-        if let minutely = await minutely {
+        if isEnabled, let minutely {
             await notifyRainIfNeeded(minutely: minutely, place: place)
         }
-        if let alerts = await alerts {
+        if isEnabled, let alerts {
             await notifyAlertsIfNeeded(alerts, place: place)
         }
 
@@ -127,12 +140,20 @@ enum RainAlertsService {
             precip: PrecipUnit(rawValue: d.string(forKey: "precip_unit") ?? "") ?? .auto,
             source: .effective(for: chosen))
         // A background launch never constructs the view model, so the shared
-        // formatter settings are still at their process defaults. Only the
-        // temperature unit currently feeds a calculation (the dew point
-        // recomputed when a stale reading is advanced to the hour), and
-        // nothing on this path reads it today — but the next thing that does
-        // should not have to discover that.
+        // formatter settings are still at their process defaults, and the
+        // notification copy reads them: the clock style in every time it
+        // quotes (a 24-hour user was sent "7:30 PM"), the precipitation unit
+        // in the snow total's label. Restored from the same keys the view
+        // model stores them under.
         Fmt.temperatureUnit = units.temperature
+        Fmt.precipUnit = units.precip
+        Fmt.timeFormat = TimeFormat(rawValue: d.string(forKey: "time_format") ?? "") ?? .system
+        Fmt.pressureUnit = PressureUnit(rawValue: d.string(forKey: "pressure_unit") ?? "") ?? .hPa
+
+        // The widgets and the watch, before the planner: a fresh page lands
+        // in the cache here, and the planner below then reads it.
+        await WidgetBackgroundRefresh.run(place: place, minutely: minutely, alerts: alerts)
+
         if let cached = await WeatherCache.shared.bundle(for: place, units: units) {
             NotificationPlanner.refresh(bundle: cached,
                                         usesFahrenheit: units.temperature == .fahrenheit)
@@ -181,19 +202,30 @@ enum RainAlertsService {
     // MARK: Alerts
 
     private static func notifyAlertsIfNeeded(_ alerts: [WeatherAlert], place: Place) async {
-        var notified = Set(UserDefaults.standard.stringArray(forKey: notifiedAlertsKey) ?? [])
-        // Prune to what's still in force: expired ids fall out naturally,
+        let stored = UserDefaults.standard.stringArray(forKey: notifiedAlertsKey) ?? []
+        let announced = Set(stored.map(alertKey))
+        // An alert the NWS updates or extends comes back under a new id, with
+        // the earlier messages listed in its references. Deduped by id alone,
+        // every update re-announced the same warning, sometimes several times
+        // a storm. So an alert counts as announced when its own id or any id
+        // it references was, and it joins the set itself, which carries the
+        // chain through the next update too.
+        func wasAnnounced(_ alert: WeatherAlert) -> Bool {
+            announced.contains(alertKey(alert.id))
+                || (alert.references ?? []).contains { announced.contains(alertKey($0)) }
+        }
+        // Pruned to what's still in force: expired ids fall out naturally,
         // active ones stay deduped, and the set is bounded by the number of
         // concurrent alerts. (A hard cap-and-wipe re-notified everything mid-
         // storm, exactly when duplicates are most annoying.)
-        notified.formIntersection(alerts.map(\.id))
+        var notified = Set(alerts.filter(wasAnnounced).map { alertKey($0.id) })
 
-        guard let fresh = alerts.first(where: { !notified.contains($0.id) && $0.isUrgent })
-            ?? alerts.first(where: { !notified.contains($0.id) }) else {
+        guard let fresh = alerts.first(where: { !wasAnnounced($0) && $0.isUrgent })
+            ?? alerts.first(where: { !wasAnnounced($0) }) else {
             UserDefaults.standard.set(Array(notified), forKey: notifiedAlertsKey)
             return
         }
-        notified.insert(fresh.id)
+        notified.insert(alertKey(fresh.id))
         UserDefaults.standard.set(Array(notified), forKey: notifiedAlertsKey)
 
         // Advisories are the one place the whimsical voice never reaches: a
@@ -209,6 +241,15 @@ enum RainAlertsService {
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "alert-\(fresh.id)",
                                   content: content, trigger: nil))
+    }
+
+    /// One spelling per alert. A feature id is the alert's URL
+    /// ("https://api.weather.gov/alerts/urn:oid:..."), a reference may be
+    /// that URL or the bare "urn:oid:..." identifier, and ids stored before
+    /// references were read are URLs; the last path component is the same
+    /// identifier in all three.
+    nonisolated static func alertKey(_ id: String) -> String {
+        id.split(separator: "/").last.map(String.init) ?? id
     }
 
     // MARK: Minimal nowcast fetch
@@ -231,17 +272,19 @@ enum RainAlertsService {
         else { return nil }
 
         struct Response: Decodable {
-            struct M: Decodable { let time: [String]; let precipitation: [Double] }
+            struct M: Decodable { let time: [String]; let precipitation: [Double?] }
             let minutely_15: M?
             let timezone: String
+            let utc_offset_seconds: Int
         }
         guard let decoded = try? JSONDecoder().decode(Response.self, from: data),
               let m = decoded.minutely_15 else { return nil }
 
-        let tz = TimeZone(identifier: decoded.timezone) ?? .current
-        let parser = LocalTimeParser(timezone: tz)
-        return zip(m.time, m.precipitation).compactMap { time, precip in
-            parser.date(from: time).map { MinutePoint(date: $0, precipitation: precip) }
-        }
+        // Stamps at Open-Meteo's one reported offset, each the end of its
+        // step: the same reading as the forecast's own nowcast.
+        let tz = TimeZone(identifier: decoded.timezone)
+            ?? TimeZone(secondsFromGMT: decoded.utc_offset_seconds) ?? .current
+        let parser = LocalTimeParser(timezone: tz, wireOffsetSeconds: decoded.utc_offset_seconds)
+        return WeatherService.minutePoints(times: m.time, amounts: m.precipitation, parser: parser)
     }
 }

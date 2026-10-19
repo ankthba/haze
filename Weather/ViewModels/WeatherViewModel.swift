@@ -172,6 +172,9 @@ final class WeatherViewModel {
 
     /// The in-flight follow-up fetch for air quality / observations.
     private var enrichTask: Task<Void, Never>?
+    /// Bumped by every deliberate pick, so a location fix that lands after
+    /// one knows it has been overtaken.
+    private var selectionGeneration = 0
 
     /// Stamped onto cached readings so a unit change never redraws old numbers.
     /// The source is part of the stamp too: switching models must not flash
@@ -345,9 +348,10 @@ final class WeatherViewModel {
                     let granted = await RainAlertsService.requestPermission()
                     if !granted { self?.notificationsEnabled = false }
                 }
-            } else {
-                RainAlertsService.cancelScheduledChecks()
             }
+            // Turning alerts off leaves the background run queued: it keeps
+            // the widgets and the watch current too, and stops notifying on
+            // its own once `isEnabled` is off.
         }
     }
 
@@ -630,7 +634,10 @@ final class WeatherViewModel {
             let stored = defaults.integer(forKey: Self.refreshMinutesKey)
             return stored > 0 ? stored : 5
         }()
-        useDeviceLocation = defaults.object(forKey: Self.deviceLocationKey) as? Bool ?? true
+        // `bool(forKey:)`, not a cast: it reads a stored value and a "NO"
+        // given at launch alike. Unset means yes.
+        useDeviceLocation = defaults.object(forKey: Self.deviceLocationKey) == nil
+            || defaults.bool(forKey: Self.deviceLocationKey)
         hasOnboarded = defaults.bool(forKey: Self.onboardedKey)
         whimsyEnabled = defaults.bool(forKey: Self.whimsyKey)
         // A stored `.weatherNext` from before the feature was parked would
@@ -668,7 +675,9 @@ final class WeatherViewModel {
         }
         var wantedDeviceLocation = false
         if useDeviceLocation, !locationManager.isDenied {
-            await useCurrentLocation()
+            // Not a pick: the opening page stays up while the fix and the
+            // fetch run, whatever place it was.
+            await useCurrentLocation(deliberate: false)
             if case .loaded = phase { return }
             // The device place resolved but its fetch failed (network blip).
             // Keep it selected while there's content on screen, because refresh()
@@ -705,17 +714,25 @@ final class WeatherViewModel {
 
     /// `userInitiated` is only true on the explicit refresh path (see
     /// `refresh`); a location fix on its own is not a request for new numbers.
+    /// `deliberate` is true when someone asked for their location (a button,
+    /// a row, a menu item) and false for the launch and the refresh timer:
+    /// only a deliberate request clears another city's page while it loads.
     /// Returns true when the fix itself resolved, so callers can tell a
     /// location failure from a forecast failure.
     @discardableResult
-    func useCurrentLocation(userInitiated: Bool = false) async -> Bool {
+    func useCurrentLocation(userInitiated: Bool = false, deliberate: Bool = true) async -> Bool {
         if bundle == nil { phase = .loading }
+        // A fix can take seconds. If a city is picked meanwhile, the pick
+        // stands and the fix is dropped.
+        let generation = selectionGeneration
         do {
             let place = try await locationManager.requestCurrentPlace()
+            guard generation == selectionGeneration else { return true }
             isShowingDeviceLocation = true
             isStandingInForDeviceLocation = false
             deviceSummary = nil
-            await load(place: place, persist: false, userInitiated: userInitiated)
+            await load(place: place, persist: false, blankOnMiss: deliberate,
+                       userInitiated: userInitiated)
             return true
         } catch {
             // A failed fix with a page already up is not worth an error
@@ -727,11 +744,14 @@ final class WeatherViewModel {
     }
 
     func select(_ place: Place) async {
+        selectionGeneration += 1
         isShowingDeviceLocation = false
         // A deliberate pick, so the stand-in retry stops here.
         isStandingInForDeviceLocation = false
-        await load(place: place, persist: true)
-        await refreshDeviceSummary()
+        // The way-home panel needs a fix of its own; it shouldn't hold up the
+        // page, or whoever is waiting on this pick.
+        Task { await refreshDeviceSummary() }
+        await load(place: place, persist: true, blankOnMiss: true)
     }
 
     /// Re-fetch the selected place. Every settings didSet above calls this
@@ -752,7 +772,7 @@ final class WeatherViewModel {
     func refresh(userInitiated: Bool = false) async {
         if isShowingDeviceLocation || isStandingInForDeviceLocation,
            !locationManager.isDenied {
-            if await useCurrentLocation(userInitiated: userInitiated) { return }
+            if await useCurrentLocation(userInitiated: userInitiated, deliberate: false) { return }
             // The fix failed again. On a stand-in page, fall through so those
             // numbers still refresh; the next tick retries the fix.
             guard isStandingInForDeviceLocation else { return }
@@ -771,8 +791,17 @@ final class WeatherViewModel {
            Date().timeIntervalSince(summary.fetchedAt) < 15 * 60 { return }
         // Never user-initiated: the panel is a glance, so a fresh-enough
         // snapshot (or the page's own recent fetch) is always good enough.
-        guard let place = try? await locationManager.requestCurrentPlace(),
-              let current = try? await weatherService.fetchCurrentSummary(
+        guard let place = try? await locationManager.requestCurrentPlace() else { return }
+        // A page for this place loaded recently says exactly what the page
+        // would say; nothing is fetched to say it again.
+        if let cached = await WeatherCache.shared.bundle(for: place, units: cacheUnits),
+           Date().timeIntervalSince(cached.fetchedAt) < 30 * 60 {
+            let reading = cached.current
+            deviceSummary = DeviceSummary(place: place, temperature: reading.temperature,
+                                          condition: reading.condition, fetchedAt: Date())
+            return
+        }
+        guard let current = try? await weatherService.fetchCurrentSummary(
                   for: place, temperatureUnit: temperatureUnit, source: effectiveSource,
                   maxAge: automaticSnapshotMaxAge) else { return }
         deviceSummary = DeviceSummary(
@@ -783,7 +812,7 @@ final class WeatherViewModel {
     }
 
     private func load(place: Place, persist: Bool, showSpinner: Bool = true,
-                      userInitiated: Bool = false) async {
+                      blankOnMiss: Bool = false, userInitiated: Bool = false) async {
         selectedPlace = place
         // Everything after an await checks against these: if a newer selection,
         // a unit change or a source switch happened while this request was in flight, its
@@ -823,6 +852,16 @@ final class WeatherViewModel {
             } else if bundle?.place.id == place.id {
                 bundle = nil
                 phase = .loading
+            } else if blankOnMiss {
+                // A different place, picked on purpose, with nothing cached
+                // for it. Leaving the previous city's numbers up reads as a
+                // dead selector: the sidebar highlight moves at once and the
+                // page sits on the wrong city until the network answers. Say
+                // what's happening instead. Automatic refreshes never ask for
+                // this: a device location that has drifted a few kilometres
+                // is a new place id too, and must not blank the page.
+                bundle = nil
+                phase = .loading
             } else if showSpinner, bundle == nil {
                 phase = .loading
             }
@@ -856,14 +895,10 @@ final class WeatherViewModel {
             // lands here the same way and simply replaces it.
             bundle = result
             phase = .loaded
-            // Units always reach the widgets, even when the device-location
-            // snapshot publish below is gated off.
-            WeatherSnapshotStore.writeUnitPrefs(
-                temperatureUnit: temperatureUnit.apiValue,
-                windSpeedUnit: speedUnit.apiValue,
-                precipitationUnit: precipUnit.apiValue(temperatureUnit: temperatureUnit))
-            publishToWidgets(result)
+            // Saved first, so a widget pinned to this city is handed the page
+            // on the very load that saved it.
             if persist { addSavedPlace(result.place) }
+            publishToWidgets(result)
             Task { await WeatherCache.shared.save(result, units: requestedUnits) }
             enrich(result, units: requestedUnits)
         } catch {
@@ -907,12 +942,21 @@ final class WeatherViewModel {
     /// Widgets follow the device location: browsing another city doesn't
     /// retarget them (unless location is unavailable, in which case they follow
     /// whatever's viewed so they're never stale).
+    ///
+    /// Every load reaches here twice (the forecast, then its extras), so the
+    /// publish itself decides what is worth a reload: the units always go
+    /// out, a saved city's page goes to any widget pinned to it, and the
+    /// device widgets and the watch are only woken when what they would draw
+    /// has changed.
     private func publishToWidgets(_ bundle: WeatherBundle) {
-        guard isShowingDeviceLocation || locationManager.isDenied else { return }
+        let followsDevice = isShowingDeviceLocation || locationManager.isDenied
         WeatherWidgetSnapshot.publish(from: bundle,
                                       temperatureUnit: temperatureUnit,
                                       speedUnit: speedUnit,
-                                      precipUnit: precipUnit)
+                                      precipUnit: precipUnit,
+                                      followsDevice: followsDevice,
+                                      pinnable: isSaved(bundle.place))
+        guard followsDevice else { return }
         // Scheduled notifications ride the same device-place gate; the
         // planner itself checks whether each one is enabled.
         NotificationPlanner.refresh(bundle: bundle,
@@ -964,11 +1008,49 @@ final class WeatherViewModel {
         if let cloudPrecip, cloudPrecip != precipUnit { precipUnit = cloudPrecip; unitsMoved = true }
         if let cloudSource, cloudSource != forecastSource { forecastSource = cloudSource; unitsMoved = true }
         isAdoptingCloudSettings = false
+        // Display settings that also travel. Pressure and the clock style
+        // republish the page from their own didSets, and that reload runs
+        // after every unit above has landed, so it stands in for the one
+        // below. Text size only rescales.
+        var displayReloaded = false
+        if let cloudPressure = PressureUnit(rawValue: defaults.string(forKey: Self.pressureUnitKey) ?? ""),
+           cloudPressure != pressureUnit {
+            pressureUnit = cloudPressure
+            displayReloaded = true
+        }
+        if let cloudClock = TimeFormat(rawValue: defaults.string(forKey: Self.timeFormatKey) ?? ""),
+           cloudClock != timeFormat {
+            timeFormat = cloudClock
+            displayReloaded = true
+        }
+        if let cloudText = TextSize(rawValue: defaults.string(forKey: Self.textSizeKey) ?? ""),
+           cloudText != textSize {
+            textSize = cloudText
+        }
         // The voice is prose, not a unit: adopting it recomposes the brief in
         // place rather than kicking a reload.
         let cloudWhimsy = defaults.bool(forKey: Self.whimsyKey)
         if cloudWhimsy != whimsyEnabled { whimsyEnabled = cloudWhimsy }
-        if unitsMoved { Task { await reload() } }
+        // The page's own furniture travels too: which cards show, and in
+        // what order. None of it needs new numbers.
+        func adopt(_ key: String, _ current: Bool, _ apply: (Bool) -> Void) {
+            guard defaults.object(forKey: key) != nil else { return }
+            let value = defaults.bool(forKey: key)
+            if value != current { apply(value) }
+        }
+        adopt(Self.showTrendKey, showTrendCard) { showTrendCard = $0 }
+        adopt(Self.showBriefKey, showDailyBrief) { showDailyBrief = $0 }
+        adopt(Self.showRadarPreviewKey, showRadarPreview) { showRadarPreview = $0 }
+        adopt(Self.showWindKey, showWindCompass) { showWindCompass = $0 }
+        adopt(Self.showSunKey, showSunCard) { showSunCard = $0 }
+        adopt(Self.radarAutoplayKey, radarAutoplay) { radarAutoplay = $0 }
+        let storedOrder = (defaults.stringArray(forKey: Self.cardOrderKey) ?? [])
+            .compactMap(HomeCard.init(rawValue:))
+        if !storedOrder.isEmpty {
+            let order = storedOrder + HomeCard.allCases.filter { !storedOrder.contains($0) }
+            if order != cardOrder { cardOrder = order }
+        }
+        if unitsMoved, !displayReloaded { Task { await reload() } }
     }
 
     func addSavedPlace(_ place: Place) {

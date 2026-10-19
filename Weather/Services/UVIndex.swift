@@ -185,7 +185,9 @@ nonisolated struct UVOutlook {
 
     init(bundle: WeatherBundle, now: Date = Date()) {
         referenceDate = now
-        self.now = bundle.current.uvIndex ?? 0
+        // The reading as of `now`, not as of the wall clock: a caller that
+        // passes its own moment gets every part of the outlook at that moment.
+        self.now = bundle.currentReading(at: now).uvIndex ?? 0
 
         // The day that contains `now`, found by date rather than by position:
         // a cached bundle can be a day old, and its first day is then
@@ -267,7 +269,9 @@ nonisolated struct UVOutlook {
     // MARK: Copy
 
     /// The one-line caption under the UV row on the home screen: the band,
-    /// then the part of the day's story that is still ahead.
+    /// then the part of the day's story that is still ahead. On the main
+    /// actor because the clock times follow the user's 12/24-hour setting.
+    @MainActor
     func caption(timezone: TimeZone) -> String {
         let band = Fmt.uvLabel(now)
         if !sunIsUp {
@@ -289,6 +293,7 @@ nonisolated struct UVOutlook {
     }
 
     /// The sentence on the detail sheet: when to cover up, in either voice.
+    @MainActor
     func protectionLine(timezone: TimeZone, voice: Voice) -> String {
         let threshold = Fmt.uv(Self.protectionThreshold)
         if let protection, protection.upperBound > referenceDate {

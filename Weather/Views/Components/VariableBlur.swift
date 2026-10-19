@@ -119,6 +119,11 @@ final class VariableBlurUIView: UIVisualEffectView {
         super.init(effect: UIBlurEffect(style: .regular))
         isUserInteractionEnabled = false
         applyFilter()
+        // An appearance or scale change resets the layer's filters.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
+                                 UITraitAccessibilityContrast.self]) { (view: VariableBlurUIView, _: UITraitCollection) in
+            view.applyFilter()
+        }
     }
 
     @available(*, unavailable)
@@ -155,10 +160,6 @@ final class VariableBlurUIView: UIVisualEffectView {
         applyFilter()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyFilter()
-    }
 }
 
 /// A constant-radius blur of whatever sits behind the view, with no tint or
@@ -186,6 +187,11 @@ final class BackdropBlurUIView: UIVisualEffectView {
         super.init(effect: UIBlurEffect(style: .regular))
         isUserInteractionEnabled = false
         applyFilter()
+        // An appearance or scale change resets the layer's filters.
+        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
+                                 UITraitAccessibilityContrast.self]) { (view: BackdropBlurUIView, _: UITraitCollection) in
+            view.applyFilter()
+        }
     }
 
     @available(*, unavailable)
@@ -218,10 +224,6 @@ final class BackdropBlurUIView: UIVisualEffectView {
         applyFilter()
     }
 
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        applyFilter()
-    }
 }
 
 #else

@@ -20,6 +20,17 @@ struct WeatherCondition: Equatable {
         case unknown
     }
 
+    /// Rain, drizzle, snow or a storm coming down now.
+    var isWet: Bool {
+        switch kind {
+        case .drizzle, .rain, .freezingRain, .snow, .snowGrains, .showers, .snowShowers,
+             .thunderstorm, .thunderstormHail:
+            true
+        case .clear, .mainlyClear, .partlyCloudy, .overcast, .fog, .unknown:
+            false
+        }
+    }
+
     var kind: Kind {
         switch code {
         case 0: return .clear

@@ -210,9 +210,8 @@ enum NotificationPlanner {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = bundle.timezone
         let now = Date()
-        let todayFire = cal.startOfDay(for: now)
-            .addingTimeInterval(TimeInterval(digestMinutes * 60))
-        let fireDate = todayFire > now ? todayFire : todayFire.addingTimeInterval(86_400)
+        guard let fireDate = nextOccurrence(ofMinutes: digestMinutes, after: now, calendar: cal)
+        else { return cancelDigest() }
 
         // The day the digest will describe.
         guard let day = bundle.daily.first(where: { cal.isDate($0.date, inSameDayAs: fireDate) })
@@ -235,9 +234,7 @@ enum NotificationPlanner {
                                     whimsy: "A \(odds) chance of rain wandering through at some point."))
         }
         if let snow = day.snowfallSum, snow > 0.2 {
-            let amount = usesFahrenheit
-                ? String(format: "%.1f in", snow)
-                : String(format: "%.0f cm", snow)
+            let amount = Fmt.snowfall(snow, unit: usesFahrenheit ? .fahrenheit : .celsius)
             lines.append(voice.pick("Snow totals near \(amount).",
                                     whimsy: "About \(amount) of snow piling up."))
         }
@@ -249,9 +246,8 @@ enum NotificationPlanner {
             thread: .digest,
             relevance: 0.6)
 
-        let components = cal.dateComponents([.year, .month, .day, .hour, .minute],
-                                            from: fireDate)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents(fireDate, calendar: cal),
+                                                    repeats: false)
         // Replacing the pending request by id keeps exactly one queued digest,
         // always built from the freshest forecast we've seen.
         UNUserNotificationCenter.current().add(
@@ -286,10 +282,11 @@ enum NotificationPlanner {
             // "Don't wake me before" — checked against the fire time in the
             // forecast's own timezone, so a summer sunrise cannot set an
             // alarm for a quarter past four.
-            if kind == .sunrise, sunriseEarliestMinutes > 0 {
-                let floor = cal.startOfDay(for: fire)
-                    .addingTimeInterval(TimeInterval(sunriseEarliestMinutes * 60))
-                if fire < floor { continue }
+            if kind == .sunrise, sunriseEarliestMinutes > 0,
+               let floor = cal.date(bySettingHour: sunriseEarliestMinutes / 60,
+                                    minute: sunriseEarliestMinutes % 60, second: 0, of: fire),
+               fire < floor {
+                continue
             }
             guard let rating = SunQuality.rate(kind: kind, at: event, in: bundle) else {
                 continue
@@ -309,12 +306,11 @@ enum NotificationPlanner {
                 // A rarer sky is the more worth surfacing when several wait.
                 relevance: min(1, Double(rating.score) / 100))
 
-            let components = cal.dateComponents([.year, .month, .day, .hour, .minute],
-                                                from: fire)
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: id, content: content,
                                       trigger: UNCalendarNotificationTrigger(
-                                          dateMatching: components, repeats: false)))
+                                          dateMatching: triggerComponents(fire, calendar: cal),
+                                          repeats: false)))
             return
         }
         // Nothing qualifies in the window; make sure no stale alert lingers.
@@ -337,11 +333,8 @@ enum NotificationPlanner {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = bundle.timezone
         let now = Date()
-        let tonight = cal.startOfDay(for: now)
-            .addingTimeInterval(TimeInterval(sunriseEveningMinutes * 60))
-        let fireDate = tonight > now ? tonight : tonight.addingTimeInterval(86_400)
-
-        guard let sunrise = bundle.daily.prefix(3).compactMap(\.sunrise)
+        guard let fireDate = nextOccurrence(ofMinutes: sunriseEveningMinutes, after: now, calendar: cal),
+              let sunrise = bundle.daily.prefix(3).compactMap(\.sunrise)
                 .sorted().first(where: { $0 > fireDate }),
               let rating = SunQuality.rate(kind: .sunrise, at: sunrise, in: bundle),
               rating.score >= sunriseAlertGate.minScore
@@ -362,12 +355,11 @@ enum NotificationPlanner {
             thread: .sun,
             relevance: 0.7)
 
-        let components = cal.dateComponents([.year, .month, .day, .hour, .minute],
-                                            from: fireDate)
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: sunriseEveningID, content: content,
                                   trigger: UNCalendarNotificationTrigger(
-                                      dateMatching: components, repeats: false)))
+                                      dateMatching: triggerComponents(fireDate, calendar: cal),
+                                      repeats: false)))
     }
 
     // MARK: - Golden hour
@@ -428,12 +420,42 @@ enum NotificationPlanner {
             thread: .light,
             relevance: 0.4)
 
-        let components = cal.dateComponents([.year, .month, .day, .hour, .minute],
-                                            from: fireDate)
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: goldenID, content: content,
                                   trigger: UNCalendarNotificationTrigger(
-                                      dateMatching: components, repeats: false)))
+                                      dateMatching: triggerComponents(fireDate, calendar: cal),
+                                      repeats: false)))
+    }
+
+    // MARK: - Fire times
+
+    /// The next moment after `now` that reads `minutes` past midnight on the
+    /// place's clock: today's, or tomorrow's once today's has passed. Built
+    /// with the calendar rather than as midnight plus so many seconds, which
+    /// lands an hour off on the two days a year the clocks change (a 7:30
+    /// digest firing at 8:30 the morning after spring forward). An hour the
+    /// clocks skip resolves to the next one that exists.
+    static func nextOccurrence(ofMinutes minutes: Int, after now: Date, calendar: Calendar) -> Date? {
+        let hour = minutes / 60, minute = minutes % 60
+        if let today = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now),
+           today > now {
+            return today
+        }
+        guard let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))
+        else { return nil }
+        return calendar.date(bySettingHour: hour, minute: minute, second: 0, of: tomorrow)
+    }
+
+    /// The wall-clock fields of `date` on the place's clock, carrying that
+    /// clock's zone. Without the zone a calendar trigger matches the fields
+    /// against the device's own clock, and whenever the two zones differ (a
+    /// phone still on home time after a flight, a remembered place in another
+    /// zone) the 7:30 digest fired at 7:30 somewhere else, hours off the
+    /// sunrise it was timed against.
+    static func triggerComponents(_ date: Date, calendar: Calendar) -> DateComponents {
+        var components = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        components.timeZone = calendar.timeZone
+        return components
     }
 
     // MARK: - Checking the plumbing

@@ -39,9 +39,10 @@
 //  Alignment: WeatherNext writes local wall-clock strings in Google's zone id,
 //  while Open-Meteo with timezone=auto picks its own IANA id from the
 //  coordinates. Almost always the same zone, but never assumed: every
-//  Open-Meteo stamp is parsed in Open-Meteo's zone and re-expressed in the
-//  response's zone before any string is matched. Equal zone ids make that an
-//  identity.
+//  Open-Meteo stamp is parsed at the one offset Open-Meteo wrote it in and
+//  re-expressed in the response's zone before any string is matched. Equal
+//  zone ids make that an identity only until a DST change: Open-Meteo keeps
+//  its offset across one, and Google's labels do not.
 //
 
 import Foundation
@@ -393,7 +394,9 @@ extension ForecastResponse {
     /// lacks. `timezone` is this response's own zone (Google's), and every
     /// Open-Meteo stamp is re-expressed in it before matching.
     nonisolated mutating func applyGapFill(_ fill: OpenMeteoGapFill, timezone: TimeZone) {
-        let realign = GapFillRealigner(from: fill.zone ?? timezone, to: timezone)
+        let realign = GapFillRealigner(from: fill.zone ?? timezone,
+                                       wireOffsetSeconds: fill.utcOffsetSeconds,
+                                       to: timezone)
 
         if elevation == nil { elevation = fill.elevation }
 
@@ -726,18 +729,29 @@ extension ForecastResponse {
 
 /// Re-expresses Open-Meteo wall-clock strings in the response's zone by way
 /// of the absolute instant, so two zone ids that differ still line up on the
-/// same hour. Equal zone ids short-circuit to the identity, so a fall-back
-/// night's repeated wall-clock hour arrives twice, exactly as Open-Meteo
-/// wrote it; the splice decides which occurrence to keep.
+/// same hour.
+///
+/// Open-Meteo writes every stamp at the one offset it reports, even past a
+/// DST change in the window, while the response's stamps are true wall-clock
+/// time in its zone. So with `wireOffsetSeconds` given, equal zone ids are
+/// not an identity: after the change each Open-Meteo stamp is an hour off
+/// the response's label for the same instant, and only the round trip lines
+/// them up. On a fall-back night that round trip gives two Open-Meteo hours
+/// the same wall-clock label; the splice decides which occurrence to keep.
+/// Without an offset the source stamps are read as wall-clock time in its
+/// zone, and equal zone ids short-circuit to the identity. Day labels are
+/// calendar dates either way, so equal ids always keep them as they are.
 nonisolated struct GapFillRealigner {
     private let identity: Bool
+    private let identityDates: Bool
     private let parser: LocalTimeParser
     private let dateTimeFormatter: DateFormatter
     private let dateFormatter: DateFormatter
 
-    init(from source: TimeZone, to target: TimeZone) {
-        identity = source.identifier == target.identifier
-        parser = LocalTimeParser(timezone: source)
+    init(from source: TimeZone, wireOffsetSeconds: Int? = nil, to target: TimeZone) {
+        identityDates = source.identifier == target.identifier
+        identity = identityDates && wireOffsetSeconds == nil
+        parser = LocalTimeParser(timezone: source, wireOffsetSeconds: wireOffsetSeconds)
         let dt = DateFormatter()
         dt.locale = Locale(identifier: "en_US_POSIX")
         dt.timeZone = target
@@ -762,7 +776,7 @@ nonisolated struct GapFillRealigner {
     /// date in any zone west of Open-Meteo's, while noon lands on the date
     /// the day mostly overlaps.
     func date(_ stamp: String) -> String? {
-        if identity { return stamp.isEmpty ? nil : stamp }
+        if identityDates { return stamp.isEmpty ? nil : stamp }
         guard let midnight = parser.date(from: stamp) else { return nil }
         return dateFormatter.string(from: midnight.addingTimeInterval(12 * 3600))
     }

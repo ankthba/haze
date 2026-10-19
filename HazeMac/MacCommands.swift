@@ -60,6 +60,8 @@ struct MacCommands: Commands {
                 windows.sidebarVisible.toggle()
             }
             .keyboardShortcut("s", modifiers: [.command, .control])
+            // The narrow iPad layout has no column to show, nor a panel to grow.
+            .disabled(!windows.isWide)
             Divider()
             Button("Radar") {
                 windows.toggle(.radar)
@@ -71,7 +73,7 @@ struct MacCommands: Commands {
                 windows.panelExpanded.toggle()
             }
             .keyboardShortcut("e", modifiers: [.command, .shift])
-            .disabled(windows.panel == nil)
+            .disabled(windows.panel == nil || !windows.isWide)
 
             Button("Sunrise & Sunset") {
                 windows.openSun(.sunset)

@@ -24,6 +24,27 @@ struct RadarView: View {
     var isExpanded = false
 
     @Environment(\.dismiss) private var dismiss
+    /// On the iPhone Duo the controls stand in the rail, over the map.
+    @Environment(\.controlRailEdge) private var railEdge
+    @Environment(\.cardPresenter) private var cards
+
+    private var mapShade: Double { isDay ? 0.34 : 0.12 }
+
+    private var railItems: [RailItem] {
+        guard railEdge != nil else { return [] }
+        var items: [RailItem] = [.close("Close radar") {
+            if let onClose { onClose() } else { dismiss() }
+        }]
+        if cameraMoved {
+            items.append(RailItem(id: "reset", symbol: "scope", label: "Reset zoom") {
+                resetToken += 1
+            })
+        }
+        if let onToggleExpand {
+            items.append(.expand(isExpanded: isExpanded, action: onToggleExpand))
+        }
+        return items
+    }
 
     @State private var field: RadarField?
     @State private var frameIndex = 0
@@ -115,11 +136,11 @@ struct RadarView: View {
                 .allowsHitTesting(false)
 
             VStack {
-                LinearGradient(colors: [.black.opacity(0.45), .clear],
+                LinearGradient(colors: [.black.opacity(isDay ? 0.55 : 0.45), .clear],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 160)
                 Spacer()
-                LinearGradient(colors: [.clear, .black.opacity(0.6)],
+                LinearGradient(colors: [.clear, .black.opacity(isDay ? 0.5 : 0.6)],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 220)
             }
@@ -136,6 +157,11 @@ struct RadarView: View {
             .padding(.bottom, 12)
         }
         .colorScheme(.dark)
+        // The daytime map is nearly white: the controls' glass deepens over
+        // it (and so does the Duo's rail, beside it) so white type reads.
+        .environment(\.glassShade, mapShade)
+        .preference(key: GlassShadePreference.self, value: mapShade)
+        .railItems(railItems)
         .task { await load() }
         .onDisappear { prefetcher.cancel() }
         .onChange(of: frameIndex) { _, index in prefetcher.playbackIndex = index }
@@ -163,48 +189,56 @@ struct RadarView: View {
                 }
             }
             Spacer(minLength: 12)
-            if cameraMoved {
-                Button {
-                    Haptics.tap()
-                    resetToken += 1
-                } label: {
-                    Image(systemName: "scope")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(CardButtonStyle())
-                .accessibilityLabel("Reset zoom")
-                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+            if railEdge == nil {
+                headerControls
             }
-            if let onToggleExpand {
-                Button {
-                    Haptics.tap()
-                    onToggleExpand()
-                } label: {
-                    Image(systemName: isExpanded
-                          ? "arrow.down.right.and.arrow.up.left"
-                          : "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(width: 38, height: 38)
-                }
-                .buttonStyle(CardButtonStyle())
-                .help(isExpanded ? "Back to a column" : "Fill the page")
-                .accessibilityLabel(isExpanded ? "Shrink radar" : "Expand radar")
-            }
+        }
+        .animation(UIPrefs.shared.reduceMotion ? nil : .easeInOut(duration: 0.2),
+                   value: cameraMoved)
+    }
+
+    @ViewBuilder
+    private var headerControls: some View {
+        if cameraMoved {
             Button {
                 Haptics.tap()
-                if let onClose { onClose() } else { dismiss() }
+                resetToken += 1
             } label: {
-                Image(systemName: "xmark")
+                Image(systemName: "scope")
                     .font(.system(size: 16, weight: .semibold))
                     .frame(width: 38, height: 38)
             }
             .buttonStyle(CardButtonStyle())
-            .keyboardShortcut(.cancelAction)
-            .accessibilityLabel("Close radar")
+            .accessibilityLabel("Reset zoom")
+            .transition(.opacity.combined(with: .scale(scale: 0.8)))
         }
-        .animation(UIPrefs.shared.reduceMotion ? nil : .easeInOut(duration: 0.2),
-                   value: cameraMoved)
+        if let onToggleExpand {
+            Button {
+                Haptics.tap()
+                onToggleExpand()
+            } label: {
+                Image(systemName: isExpanded
+                      ? "arrow.down.right.and.arrow.up.left"
+                      : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 38, height: 38)
+            }
+            .buttonStyle(CardButtonStyle())
+            .help(isExpanded ? "Back to a column" : "Fill the page")
+            .accessibilityLabel(isExpanded ? "Shrink radar" : "Expand radar")
+        }
+        Button {
+            Haptics.tap()
+            if let onClose { onClose() } else { dismiss() }
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 16, weight: .semibold))
+                .frame(width: 38, height: 38)
+        }
+        .buttonStyle(CardButtonStyle())
+        // A card over the panel takes Escape first.
+        .keyboardShortcut(cards?.card == nil ? .cancelAction : nil)
+        .accessibilityLabel("Close radar")
     }
 
     private var controls: some View {

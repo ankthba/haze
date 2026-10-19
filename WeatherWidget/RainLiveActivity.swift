@@ -8,7 +8,8 @@
 //
 //  Everything here is presentation — the app composes the strings, the colours
 //  and the geometry, because it owns the timezone, the clock format and the
-//  palette. The attributes struct mirrors the app's copy in
+//  palette. That includes what to say once the state goes stale, which the
+//  system flags when the window it describes has passed without an update. The attributes struct mirrors the app's copy in
 //  `Weather/Services/RainActivity.swift` — keep the two byte-identical.
 //
 
@@ -25,8 +26,24 @@ nonisolated struct RainActivityAttributes: ActivityAttributes {
         let startFraction: Double?
         let skyHexes: [UInt]
         let beginsAt: Date?
+        var staleHeadline: String? = nil
     }
     let placeName: String
+}
+
+extension RainActivityAttributes.ContentState {
+    /// The headline as of now: once the system marks the state stale (its
+    /// window has passed with no update since), the app's own words for that,
+    /// rather than a time that has come and gone.
+    func headline(isStale: Bool) -> String {
+        isStale ? (staleHeadline ?? headline) : headline
+    }
+
+    /// The shower as one sentence for VoiceOver; the drawing itself is hidden.
+    func spokenSummary(place: String, isStale: Bool) -> String {
+        [place, headline(isStale: isStale), isStale ? nil : (detail.isEmpty ? nil : detail)]
+            .compactMap { $0 }.joined(separator: ". ")
+    }
 }
 
 private let rainBlue = Color(hex: 0x9FD6FF)
@@ -34,7 +51,8 @@ private let rainBlue = Color(hex: 0x9FD6FF)
 struct RainLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RainActivityAttributes.self) { context in
-            LockScreenRain(state: context.state, place: context.attributes.placeName)
+            LockScreenRain(state: context.state, place: context.attributes.placeName,
+                           isStale: context.isStale)
                 .activityBackgroundTint(nil)   // the view paints its own sky
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
@@ -45,47 +63,60 @@ struct RainLiveActivity: Widget {
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                         .padding(.leading, 4)
+                        .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Image(systemName: "umbrella.fill")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(rainBlue)
                         .padding(.trailing, 4)
+                        .accessibilityHidden(true)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 9) {
-                        Text(context.state.headline)
+                        Text(context.state.headline(isStale: context.isStale))
                             .font(.serif(20))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.white.opacity(context.isStale ? 0.7 : 1))
                             .lineLimit(1)
                             .minimumScaleFactor(0.75)
 
                         RainShape(intensities: context.state.intensities,
                                   startFraction: context.state.startFraction)
                             .frame(height: 30)
+                            .opacity(context.isStale ? 0.45 : 1)
 
                         TimeAxis(labels: context.state.axisLabels)
                     }
                     .padding(.horizontal, 4)
                     .padding(.top, 2)
+                    // The place, the headline and the peak as one sentence;
+                    // the curve and its axis are a picture of the same words.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(context.state.spokenSummary(place: context.attributes.placeName,
+                                                                    isStale: context.isStale))
                 }
             } compactLeading: {
                 Image(systemName: "umbrella.fill")
                     .foregroundStyle(rainBlue)
+                    .accessibilityLabel("Rain")
             } compactTrailing: {
                 // A fixed time, never a ticking clock — the compact slot is far
                 // too narrow for one, which is what produced "2:25…".
-                if let begins = context.state.beginsAt {
+                if let begins = context.state.beginsAt, !context.isStale {
                     Text(begins, style: .time)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(rainBlue)
+                        .accessibilityLabel(context.state.headline)
                 } else {
                     RainShape(intensities: context.state.intensities, startFraction: nil)
                         .frame(width: 26, height: 14)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(context.state.headline(isStale: context.isStale))
                 }
             } minimal: {
                 Image(systemName: "umbrella.fill")
                     .foregroundStyle(rainBlue)
+                    .accessibilityLabel(context.state.headline(isStale: context.isStale))
             }
         }
     }
@@ -96,17 +127,19 @@ struct RainLiveActivity: Widget {
 private struct LockScreenRain: View {
     let state: RainActivityAttributes.ContentState
     let place: String
+    let isStale: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.headline)
+                Text(state.headline(isStale: isStale))
                     .font(.serif(21))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(.white.opacity(isStale ? 0.75 : 1))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
-                Text(state.detail.isEmpty ? place : state.detail)
+                // Stale, the peak is old news; the place says whose rain it was.
+                Text(state.detail.isEmpty || isStale ? place : state.detail)
                     .font(.serif(13, italic: true))
                     .foregroundStyle(.white.opacity(0.7))
                     .lineLimit(1)
@@ -116,6 +149,7 @@ private struct LockScreenRain: View {
                 RainShape(intensities: state.intensities,
                           startFraction: state.startFraction)
                     .frame(height: 34)
+                    .opacity(isStale ? 0.45 : 1)
 
                 TimeAxis(labels: state.axisLabels)
             }
@@ -125,6 +159,10 @@ private struct LockScreenRain: View {
                 .foregroundStyle(rainBlue)
                 .padding(.top, 2)
         }
+        // One sentence for VoiceOver: the drawing, its axis and the umbrella
+        // only restate the words.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(state.spokenSummary(place: place, isStale: isStale))
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {

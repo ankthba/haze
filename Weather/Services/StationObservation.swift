@@ -104,7 +104,10 @@ nonisolated struct StationObservation: Codable, Equatable {
 
 // MARK: - Applying to the current reading
 
-extension StationObservation {
+/// `nonisolated` like the type itself: these are pure conversions over the
+/// report and the reading, and WeatherBundle (not on the main actor) calls
+/// them when it folds the extras in.
+nonisolated extension StationObservation {
     /// The model's current reading with every value this station actually
     /// measured swapped in. Sky cover, precipitation amount, UV and `isDay`
     /// stay with the model: the station either doesn't measure them or

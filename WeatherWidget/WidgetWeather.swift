@@ -6,6 +6,13 @@
 //  even when the app isn't opened. Self-contained (a small Open-Meteo request +
 //  the WMO/sky mappings) to keep the extension independent of the app target.
 //
+//  The request is the app's Classic one cut down to what a widget draws: the
+//  same best-match current reading, the same NBM temperatures spliced over the
+//  hours and the days wherever the app's own overlay would splice them, and
+//  the same rounding. One call for the place, plus the NBM call where it
+//  applies; never more, because Open-Meteo's rate limit has taken the whole
+//  app down before.
+//
 
 import Foundation
 import WidgetKit
@@ -20,6 +27,20 @@ nonisolated struct WidgetLocation: Codable {
     let temperatureUnit: String   // "celsius" | "fahrenheit"
     let windSpeedUnit: String
     let precipitationUnit: String
+    var countryCode: String? = nil
+
+    /// The same place in the units (and clock) the app is set to now.
+    func applying(_ prefs: WidgetUnitPrefs) -> WidgetLocation {
+        WidgetLocation(latitude: latitude, longitude: longitude, name: name, timezone: timezone,
+                       temperatureUnit: prefs.temperatureUnit, windSpeedUnit: prefs.windSpeedUnit,
+                       precipitationUnit: prefs.precipitationUnit, countryCode: countryCode)
+    }
+
+    /// The pinned widget's id for this place, `Place.id`'s formula.
+    var placeID: String {
+        func r(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
+        return "\(r(latitude)),\(r(longitude))"
+    }
 }
 
 /// Units-only record, written by the app on every successful load — unlike the
@@ -29,6 +50,8 @@ nonisolated struct WidgetUnitPrefs: Codable {
     let temperatureUnit: String
     let windSpeedUnit: String
     let precipitationUnit: String
+    /// The app's clock setting ("system" | "twelveHour" | "twentyFourHour").
+    var timeFormat: String? = nil
 }
 
 extension WeatherSnapshotStore {
@@ -54,9 +77,23 @@ extension WeatherSnapshotStore {
 // MARK: - Fetcher
 
 enum WidgetWeatherFetcher {
-    /// Fetch a fresh snapshot for the saved location, or nil on any failure
-    /// (caller falls back to the last cached snapshot).
+    /// Several placed widgets reload together and would each send the same
+    /// request; one fetch per place answers all of them.
+    private static var inFlight: [String: Task<WeatherWidgetSnapshot?, Never>] = [:]
+
+    /// A fresh snapshot for the place, or nil on any failure (the caller
+    /// falls back to the last usable one).
     static func fetch(_ loc: WidgetLocation) async -> WeatherWidgetSnapshot? {
+        let key = "\(loc.placeID)|\(loc.temperatureUnit)"
+        if let running = inFlight[key] { return await running.value }
+        let task = Task { await fetchOnce(loc) }
+        inFlight[key] = task
+        let result = await task.value
+        inFlight[key] = nil
+        return result
+    }
+
+    private static func fetchOnce(_ loc: WidgetLocation) async -> WeatherWidgetSnapshot? {
         // NBM temperatures ride alongside for US locations, matching the app's
         // overlay (best_match is raw GFS there and runs hot on daily highs).
         async let overlay = fetchNBM(loc)
@@ -69,6 +106,9 @@ enum WidgetWeatherFetcher {
             .init(name: "daily", value: "temperature_2m_max,temperature_2m_min,weather_code,sunrise,sunset"),
             .init(name: "temperature_unit", value: loc.temperatureUnit),
             .init(name: "timezone", value: "auto"),
+            // Absolute instants, so the hour a clock falls back is two hours
+            // rather than one stamp parsed twice.
+            .init(name: "timeformat", value: "unixtime"),
             .init(name: "forecast_days", value: "7")
         ]
         guard let url = components?.url else { return nil }
@@ -79,18 +119,26 @@ enum WidgetWeatherFetcher {
             }
             var decoded = try JSONDecoder().decode(Response.self, from: data)
             if let nbm = await overlay { apply(nbm, to: &decoded) }
-            return build(decoded, loc: loc)
+            return build(decoded, loc: loc, now: Date())
         } catch {
             return nil
         }
+    }
+
+    /// `NBMOverlay.covers`, mirrored: a place known to be outside the US never
+    /// asks, and the rough grid box gates the rest. The blend's grid reaches
+    /// into Canada and Mexico, so without the country check a widget for
+    /// Vancouver spliced numbers the app never would.
+    private static func nbmCovers(_ loc: WidgetLocation) -> Bool {
+        if let cc = loc.countryCode?.uppercased(), cc != "US" { return false }
+        return (23.0...51.0).contains(loc.latitude) && ((-127.0)...(-65.0)).contains(loc.longitude)
     }
 
     /// The NBM slice the widget shows: hourly temperatures plus daily
     /// highs/lows. Nil outside likely US coverage or on any failure — the
     /// best-match numbers stand in that case.
     private static func fetchNBM(_ loc: WidgetLocation) async -> NBMResponse? {
-        guard (23.0...51.0).contains(loc.latitude),
-              ((-127.0)...(-65.0)).contains(loc.longitude) else { return nil }
+        guard nbmCovers(loc) else { return nil }
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
         components?.queryItems = [
             .init(name: "latitude", value: String(loc.latitude)),
@@ -100,6 +148,7 @@ enum WidgetWeatherFetcher {
             .init(name: "daily", value: "temperature_2m_max,temperature_2m_min"),
             .init(name: "temperature_unit", value: loc.temperatureUnit),
             .init(name: "timezone", value: "auto"),
+            .init(name: "timeformat", value: "unixtime"),
             .init(name: "forecast_days", value: "7")
         ]
         guard let url = components?.url,
@@ -109,10 +158,12 @@ enum WidgetWeatherFetcher {
         return try? JSONDecoder().decode(NBMResponse.self, from: data)
     }
 
-    /// Splices NBM values over the best-match arrays by matching wall-clock
-    /// stamps; null elements and unmatched stamps keep the best-match value.
+    /// Splices NBM values over the best-match arrays by matching stamps, as
+    /// the app's `applyNBM` does; null elements and unmatched stamps keep the
+    /// best-match value. The current reading is left alone, exactly as the
+    /// app leaves it.
     private static func apply(_ nbm: NBMResponse, to r: inout Response) {
-        var hourIndex: [String: Int] = [:]
+        var hourIndex: [Int: Int] = [:]
         for (i, t) in r.hourly.time.enumerated() where hourIndex[t] == nil { hourIndex[t] = i }
         if let temps = nbm.hourly.temperature_2m {
             for (j, t) in nbm.hourly.time.enumerated() {
@@ -121,7 +172,7 @@ enum WidgetWeatherFetcher {
                 r.hourly.temperature_2m[i] = v
             }
         }
-        var dayIndex: [String: Int] = [:]
+        var dayIndex: [Int: Int] = [:]
         for (i, t) in r.daily.time.enumerated() where dayIndex[t] == nil { dayIndex[t] = i }
         for (j, t) in nbm.daily.time.enumerated() {
             guard let i = dayIndex[t] else { continue }
@@ -152,18 +203,18 @@ enum WidgetWeatherFetcher {
         }
         // `var` fields are the ones the NBM overlay may splice into.
         struct Hourly: Decodable {
-            let time: [String]
-            var temperature_2m: [Double]
-            let weather_code: [Int]
-            let is_day: [Int]
+            let time: [Int]
+            var temperature_2m: [Double?]
+            let weather_code: [Int?]
+            let is_day: [Int?]
         }
         struct Daily: Decodable {
-            let time: [String]
-            var temperature_2m_max: [Double]
-            var temperature_2m_min: [Double]
-            let weather_code: [Int]
-            let sunrise: [String]
-            let sunset: [String]
+            let time: [Int]
+            var temperature_2m_max: [Double?]
+            var temperature_2m_min: [Double?]
+            let weather_code: [Int?]
+            let sunrise: [Int?]?
+            let sunset: [Int?]?
         }
     }
 
@@ -171,11 +222,11 @@ enum WidgetWeatherFetcher {
     /// blend has no value and a null must fall back to best-match, not zero.
     private struct NBMResponse: Decodable {
         struct Hourly: Decodable {
-            let time: [String]
+            let time: [Int]
             let temperature_2m: [Double?]?
         }
         struct Daily: Decodable {
-            let time: [String]
+            let time: [Int]
             let temperature_2m_max: [Double?]?
             let temperature_2m_min: [Double?]?
         }
@@ -183,68 +234,87 @@ enum WidgetWeatherFetcher {
         let daily: Daily
     }
 
-    private static func build(_ r: Response, loc: WidgetLocation) -> WeatherWidgetSnapshot {
+    /// The snapshot the app would bake from the same numbers
+    /// (`WeatherWidgetSnapshot.make(from:)`), down to the readings ahead.
+    private static func build(_ r: Response, loc: WidgetLocation, now: Date) -> WeatherWidgetSnapshot {
         let tz = TimeZone(identifier: r.timezone) ?? .current
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = tz
-        parser.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let clock = WidgetClock(timezone: tz, format: WeatherSnapshotStore.readUnitPrefs()?.timeFormat)
 
-        let hourFmt = DateFormatter()
-        hourFmt.locale = Locale(identifier: "en_US_POSIX")
-        hourFmt.timeZone = tz
-        hourFmt.dateFormat = "h a"
-
-        let now = Date()
-        let isDay = r.current.is_day == 1
-        let kind = WidgetConditions.kind(code: r.current.weather_code)
-
-        let temperatureText = degree(r.current.temperature_2m)
-        let high = degree(r.daily.temperature_2m_max.first ?? r.current.temperature_2m)
-        let low = degree(r.daily.temperature_2m_min.first ?? r.current.temperature_2m)
-
-        // Next six hourly slots from (roughly) now.
-        var hours: [WeatherWidgetHour] = []
-        for i in r.hourly.time.indices {
-            guard let date = parser.date(from: r.hourly.time[i]),
-                  date >= now.addingTimeInterval(-3600) else { continue }
-            let code = r.hourly.weather_code[safe: i] ?? 0
-            let dayHour = (r.hourly.is_day[safe: i] ?? 1) == 1
-            hours.append(WeatherWidgetHour(
-                time: hourFmt.string(from: date),
-                symbol: WidgetConditions.symbol(code: code, isDay: dayHour),
-                temp: degree(r.hourly.temperature_2m[safe: i] ?? 0)))
-            if hours.count == 6 { break }
+        struct Day {
+            let date: Date
+            let code: Int
+            let high: Double?
+            let low: Double?
+            let sunrise: Date?
+            let sunset: Date?
+        }
+        let days: [Day] = r.daily.time.indices.map { i in
+            Day(date: Date(timeIntervalSince1970: TimeInterval(r.daily.time[i])),
+                code: (r.daily.weather_code[safe: i] ?? nil) ?? 0,
+                high: r.daily.temperature_2m_max[safe: i] ?? nil,
+                low: r.daily.temperature_2m_min[safe: i] ?? nil,
+                sunrise: (r.daily.sunrise?[safe: i] ?? nil).map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                sunset: (r.daily.sunset?[safe: i] ?? nil).map { Date(timeIntervalSince1970: TimeInterval($0)) })
+        }
+        func day(containing date: Date) -> Day? {
+            days.first { cal.isDate($0.date, inSameDayAs: date) }
         }
 
-        let sunrise = r.daily.sunrise.first.flatMap { parser.date(from: $0) }
-        let sunset = r.daily.sunset.first.flatMap { parser.date(from: $0) }
-        let phase = WidgetSky.phase(now: now, sunrise: sunrise, sunset: sunset, isDay: isDay)
+        let isDay = r.current.is_day == 1
+        let kind = WidgetConditions.kind(code: r.current.weather_code)
+        let current = r.current.temperature_2m
+        // The hero's range: today's, falling back to the reading itself.
+        let today = day(containing: now) ?? days.first
+        let high = degree(today?.high ?? current)
+        let low = degree(today?.low ?? current)
+        let phase = WidgetSky.phase(now: now, sunrise: today?.sunrise, sunset: today?.sunset, isDay: isDay)
 
-        // Daily outlook for the large widget.
-        let dayParser = DateFormatter()
-        dayParser.locale = Locale(identifier: "en_US_POSIX")
-        dayParser.timeZone = tz
-        dayParser.dateFormat = "yyyy-MM-dd"
-        let weekdayFmt = DateFormatter()
-        weekdayFmt.locale = .current
-        weekdayFmt.timeZone = tz
-        weekdayFmt.dateFormat = "EEE"
+        // The hours ahead, each as the hero would show it once nearest.
+        let windowStart = now.addingTimeInterval(-3600)
+        let windowEnd = now.addingTimeInterval(18 * 3600)
+        var readings: [WeatherWidgetReading] = []
+        for i in r.hourly.time.indices {
+            let date = Date(timeIntervalSince1970: TimeInterval(r.hourly.time[i]))
+            guard date >= windowStart, date <= windowEnd,
+                  let temp = r.hourly.temperature_2m[safe: i] ?? nil else { continue }
+            let code = (r.hourly.weather_code[safe: i] ?? nil) ?? 0
+            let dayHour = ((r.hourly.is_day[safe: i] ?? nil) ?? 1) == 1
+            let hourKind = WidgetConditions.kind(code: code)
+            let itsDay = day(containing: date) ?? today
+            let hourPhase = WidgetSky.phase(now: date, sunrise: itsDay?.sunrise,
+                                            sunset: itsDay?.sunset, isDay: dayHour)
+            readings.append(WeatherWidgetReading(
+                date: date,
+                time: clock.hour(date),
+                symbol: WidgetConditions.symbol(code: code, isDay: dayHour),
+                temp: degree(temp),
+                conditionText: WidgetConditions.description(code: code),
+                highText: degree(itsDay?.high ?? temp),
+                lowText: degree(itsDay?.low ?? temp),
+                skyHexes: WidgetSky.gradientHexes(phase: hourPhase, kind: hourKind),
+                accentHex: WidgetConditions.accentHex(kind: hourKind, isDay: dayHour)))
+        }
+        let start = readings.firstIndex { $0.date >= now.addingTimeInterval(-3600) } ?? 0
+        let hours = readings[start...].prefix(6).map(\.hour)
 
-        var days: [WeatherWidgetDay] = []
-        for i in r.daily.time.indices.prefix(6) {
-            let name = i == 0 ? "Today"
-                : dayParser.date(from: r.daily.time[i]).map { weekdayFmt.string(from: $0) } ?? "—"
-            days.append(WeatherWidgetDay(
-                name: name,
-                symbol: WidgetConditions.symbol(code: r.daily.weather_code[safe: i] ?? 0, isDay: true),
-                low: degree(r.daily.temperature_2m_min[safe: i] ?? 0),
-                high: degree(r.daily.temperature_2m_max[safe: i] ?? 0)))
+        // Daily outlook for the large widget, from today.
+        let outlook = days.filter { day in
+            cal.isDate(day.date, inSameDayAs: now) || day.date > now
+        }.prefix(6).enumerated().map { i, d in
+            WeatherWidgetDay(
+                name: i == 0 ? "Today" : clock.weekday(d.date),
+                symbol: WidgetConditions.symbol(code: d.code, isDay: true),
+                low: degree(d.low ?? 0),
+                high: degree(d.high ?? 0),
+                conditionText: WidgetConditions.description(code: d.code),
+                date: d.date)
         }
 
         return WeatherWidgetSnapshot(
             locationName: loc.name,
-            temperatureText: temperatureText,
+            temperatureText: degree(current),
             conditionSymbol: WidgetConditions.symbol(code: r.current.weather_code, isDay: isDay),
             conditionText: WidgetConditions.description(code: r.current.weather_code),
             highLowText: "H:\(high)  L:\(low)",
@@ -254,12 +324,57 @@ enum WidgetWeatherFetcher {
             accentHex: WidgetConditions.accentHex(kind: kind, isDay: isDay),
             aqiText: nil,
             aqiAlert: false,
-            hours: hours,
-            days: days,
-            updatedAt: now)
+            hours: Array(hours),
+            days: Array(outlook),
+            updatedAt: now,
+            readings: readings,
+            temperatureUnit: loc.temperatureUnit,
+            timezone: tz.identifier,
+            placeID: loc.placeID,
+            source: "classic")
     }
 
+    /// `Fmt.tempDegree`: the app's rounding, so a 72.5 is 73 everywhere.
     private static func degree(_ value: Double) -> String { "\(Int(value.rounded()))°" }
+}
+
+/// The app's `Fmt.hour` and `Fmt.weekday`, following the app's own clock
+/// setting when it has shared one. "System" follows the device's 12 or 24
+/// hour preference, so a 24-hour reader never sees "2PM".
+nonisolated struct WidgetClock {
+    private let hourFormatter: DateFormatter
+    private let weekdayFormatter: DateFormatter
+
+    init(timezone: TimeZone, format: String?) {
+        let locale = Locale.current
+        let hour = DateFormatter()
+        hour.locale = locale
+        hour.timeZone = timezone
+        switch format {
+        case "twelveHour": hour.dateFormat = "ha"
+        case "twentyFourHour": hour.dateFormat = "HH"
+        default:
+            let cycle = locale.hourCycle
+            if cycle == .oneToTwelve || cycle == .zeroToEleven {
+                hour.setLocalizedDateFormatFromTemplate("ha")
+            } else {
+                hour.dateFormat = "HH"
+            }
+        }
+        hourFormatter = hour
+
+        let weekday = DateFormatter()
+        weekday.locale = locale
+        weekday.timeZone = timezone
+        weekday.dateFormat = "EEE"
+        weekdayFormatter = weekday
+    }
+
+    func hour(_ date: Date) -> String {
+        hourFormatter.string(from: date).replacingOccurrences(of: " ", with: "")
+    }
+
+    func weekday(_ date: Date) -> String { weekdayFormatter.string(from: date) }
 }
 
 private extension Array {
