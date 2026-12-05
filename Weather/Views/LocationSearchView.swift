@@ -137,7 +137,7 @@ struct LocationSearchView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(GlassSurface(shape: Capsule(), frost: 0.18, blurRadius: 14))
+        .hazeGlass(Capsule(), frost: 0.18, blurRadius: 14)
     }
 
     // MARK: - Sections

@@ -52,11 +52,11 @@ struct ShareCardView: View {
     private var condition: WeatherCondition { bundle.current.condition }
 
     private var skyColors: [Color] {
-        let phase = DayPhase.current(now: bundle.current.date,
+        let phase = SunEstimate(now: bundle.current.date,
                                      sunrise: bundle.today?.sunrise,
                                      sunset: bundle.today?.sunset,
                                      isDay: condition.isDay)
-        return SkyPalette.gradientHexes(phase: phase, kind: condition.kind)
+        return SkyPalette.gradientHexes(sun: phase, kind: condition.kind)
             .map { Color(hex: $0) }
     }
 

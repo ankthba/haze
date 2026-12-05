@@ -70,6 +70,19 @@ struct WeatherScreen: View {
 
     private var activeAlerts: [WeatherAlert] { bundle.alerts ?? [] }
 
+    /// The sky as it is outside right now, or nil when the dynamic weather
+    /// display is switched off in Settings.
+    private var skyScene: SkyScene? {
+        guard UIPrefs.shared.dynamicWeather else { return nil }
+        return SkyScene.make(
+            current: bundle.current,
+            hour: bundle.hourly.last { $0.date <= Date() },
+            placeID: bundle.place.id,
+            speedUnit: viewModel.speedUnit,
+            precipInInches: viewModel.precipUnit.apiValue(temperatureUnit: viewModel.temperatureUnit) == "inch",
+            now: Date(), sunrise: bundle.today?.sunrise, sunset: bundle.today?.sunset)
+    }
+
     /// How deep the foot bar's glass should sit: in step with how much of a
     /// daytime radar map is under it. The bar's band runs from 62pt above
     /// the page's bottom edge to 14pt below it (it sits in the home
@@ -101,7 +114,8 @@ struct WeatherScreen: View {
             SkyBackground(condition: condition,
                           now: Date(),
                           sunrise: bundle.today?.sunrise,
-                          sunset: bundle.today?.sunset)
+                          sunset: bundle.today?.sunset,
+                          scene: skyScene, live: true)
 
             ScrollView {
                 // Lazy so the first frame only builds what's actually on screen.
@@ -186,6 +200,7 @@ struct WeatherScreen: View {
                 }
                 .padding(.horizontal, 22)
                 .padding(.top, 12)
+                .environment(\.catchesRain, true)
                 // The well the sun sits in while a reload runs. It's padding on
                 // the content, not a safe-area inset, so opening it never moves
                 // the edge the drag is measured against — this outermost frame.
@@ -231,6 +246,13 @@ struct WeatherScreen: View {
                 Color.clear.frame(height: bottomInset)
             }
 
+            // The nearest rain, hail and snow fall in front of the page and
+            // land on its glass.
+            if let skyScene {
+                PrecipitationOverlay(scene: skyScene)
+                    .ignoresSafeArea()
+            }
+
             // Content eases into a progressive blur at both screen edges: sharp in
             // the middle, dissolving softly into the status bar above and refracting
             // into the sky below (the bottom band hugs the rounded bezel corners).
@@ -253,6 +275,7 @@ struct WeatherScreen: View {
 
             // Floating top controls, kept crisp above the blur.
             topBar
+                .environment(\.catchesRain, true)
 
         }
         .coordinateSpace(.named(Self.pageSpace))

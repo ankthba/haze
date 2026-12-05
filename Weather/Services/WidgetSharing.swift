@@ -502,11 +502,11 @@ extension WeatherWidgetSnapshot {
 
         // Use the exact same time-of-day + condition gradient the app shows, so the
         // widget matches the background at dawn/day/dusk/night.
-        let phase = DayPhase.current(now: current.date,
+        let phase = SunEstimate(now: current.date,
                                      sunrise: bundle.today?.sunrise,
                                      sunset: bundle.today?.sunset,
                                      isDay: condition.isDay)
-        let skyHexes = SkyPalette.gradientHexes(phase: phase, kind: condition.kind)
+        let skyHexes = SkyPalette.gradientHexes(sun: phase, kind: condition.kind)
 
         // Each hour as the hero would show it once it is the nearest one:
         // `CurrentWeather.advanced(to:)` takes the hour's temperature, code
@@ -519,7 +519,7 @@ extension WeatherWidgetSnapshot {
             .filter { $0.date >= windowStart && $0.date <= windowEnd }
             .map { h -> WeatherWidgetReading in
                 let day = bundle.daily.first { cal.isDate($0.date, inSameDayAs: h.date) } ?? bundle.today
-                let hourPhase = DayPhase.current(now: h.date, sunrise: day?.sunrise,
+                let hourPhase = SunEstimate(now: h.date, sunrise: day?.sunrise,
                                                  sunset: day?.sunset, isDay: h.isDay)
                 return WeatherWidgetReading(
                     date: h.date,
@@ -529,7 +529,7 @@ extension WeatherWidgetSnapshot {
                     conditionText: h.condition.description,
                     highText: Fmt.tempDegree(day?.tempMax ?? h.temperature),
                     lowText: Fmt.tempDegree(day?.tempMin ?? h.temperature),
-                    skyHexes: SkyPalette.gradientHexes(phase: hourPhase, kind: h.condition.kind),
+                    skyHexes: SkyPalette.gradientHexes(sun: hourPhase, kind: h.condition.kind),
                     accentHex: h.condition.accentHex)
             }
 

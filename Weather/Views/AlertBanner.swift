@@ -54,14 +54,12 @@ struct AlertPill: View {
                 .frame(height: 38)
                 // The buttons' own material, tinted by how serious this is —
                 // one family of chrome across the whole row.
-                .background(
-                    ZStack {
-                        GlassSurface(shape: Capsule())
-                        Capsule().fill(accent.opacity(0.16))
-                    }
-                )
-                .overlay(Capsule().strokeBorder(accent.opacity(0.5), lineWidth: 0.8))
-                .clipShape(Capsule())
+                .unlessLiquidGlass { $0.background(Capsule().fill(accent.opacity(0.16))) }
+                .hazeGlass(Capsule(), interactive: true, tint: accent.opacity(0.28))
+                .unlessLiquidGlass {
+                    $0.overlay(Capsule().strokeBorder(accent.opacity(0.5), lineWidth: 0.8))
+                        .clipShape(Capsule())
+                }
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)

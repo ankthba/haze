@@ -18,6 +18,16 @@ import SwiftUI
 /// A switch: a glass capsule track that frosts over when on, and a white knob.
 struct HazeToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
+        // Liquid Glass: the system's own switch, which is already that glass.
+        if HazeGlassMode.isLiquid {
+            Toggle(isOn: configuration.$isOn) { configuration.label }
+                .toggleStyle(.switch)
+        } else {
+            frosted(configuration)
+        }
+    }
+
+    private func frosted(_ configuration: Configuration) -> some View {
         HStack {
             configuration.label
             Spacer(minLength: 12)
@@ -36,8 +46,8 @@ struct HazeToggleStyle: ToggleStyle {
                         .padding(3)
                 }
                 .frame(width: 46, height: 26)
-                .background(GlassSurface(shape: Capsule(), frost: 0.08))
-                .clipShape(Capsule())
+                .hazeGlass(Capsule(), frost: 0.08, interactive: true)
+                .unlessLiquidGlass { $0.clipShape(Capsule()) }
                 .animation(UIPrefs.shared.reduceMotion ? nil
                            : .spring(response: 0.25, dampingFraction: 0.8),
                            value: configuration.isOn)
@@ -54,6 +64,21 @@ struct SegmentedChoice<Value: Hashable>: View {
     let options: [(label: String, value: Value)]
 
     var body: some View {
+        // Liquid Glass: the system's own segmented control.
+        if HazeGlassMode.isLiquid {
+            Picker("", selection: $selection) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                    Text(option.label).tag(option.value)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        } else {
+            frosted
+        }
+    }
+
+    private var frosted: some View {
         HStack(spacing: 2) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let chosen = option.value == selection
@@ -83,8 +108,8 @@ struct SegmentedChoice<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background(GlassSurface(shape: Capsule(), frost: 0.08))
-        .clipShape(Capsule())
+        .hazeGlass(Capsule(), frost: 0.08, interactive: true)
+        .unlessLiquidGlass { $0.clipShape(Capsule()) }
         .animation(UIPrefs.shared.reduceMotion ? nil
                    : .spring(response: 0.25, dampingFraction: 0.85),
                    value: selection)
@@ -205,9 +230,8 @@ struct HazeTimePicker: View {
                 .frame(minWidth: 30)
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
-                .background(GlassSurface(shape: Capsule(), frost: 0.08))
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                .hazeGlass(Capsule(), frost: 0.08, interactive: true)
+                .unlessLiquidGlass { $0.clipShape(Capsule()).overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6)) }
                 .contentShape(Capsule())
         }
         .menuStyle(.button)

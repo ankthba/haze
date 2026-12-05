@@ -41,6 +41,17 @@ struct MacRootView: View {
         viewModel.bundle?.current.condition ?? WeatherCondition(code: 1, isDay: true)
     }
 
+    private var skyScene: SkyScene? {
+        guard UIPrefs.shared.dynamicWeather, let bundle = viewModel.bundle else { return nil }
+        return SkyScene.make(
+            current: bundle.current,
+            hour: bundle.hourly.last { $0.date <= Date() },
+            placeID: bundle.place.id,
+            speedUnit: viewModel.speedUnit,
+            precipInInches: viewModel.precipUnit.apiValue(temperatureUnit: viewModel.temperatureUnit) == "inch",
+            now: Date(), sunrise: bundle.today?.sunrise, sunset: bundle.today?.sunset)
+    }
+
     var body: some View {
         ZStack {
             if viewModel.hasOnboarded {
@@ -49,7 +60,9 @@ struct MacRootView: View {
                 SkyBackground(condition: skyCondition,
                               now: Date(),
                               sunrise: viewModel.bundle?.today?.sunrise,
-                              sunset: viewModel.bundle?.today?.sunset)
+                              sunset: viewModel.bundle?.today?.sunset,
+                              scene: skyScene, live: true,
+                              hold: viewModel.bundle == nil)
 
                 GeometryReader { geo in
                     // Every column gets an explicit width from the window, so

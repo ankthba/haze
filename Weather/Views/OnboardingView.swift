@@ -463,10 +463,9 @@ struct OnboardingView: View {
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 15)
-                .background(
-                    GlassSurface(shape: Capsule(), frost: prominent ? 0.28 : 0.10)
-                )
-                .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+                .hazeGlass(Capsule(), frost: prominent ? 0.28 : 0.10, interactive: true,
+                           tint: prominent ? .white.opacity(0.18) : nil)
+                .unlessLiquidGlass { $0.shadow(color: .black.opacity(0.12), radius: 14, y: 5) }
         }
         .buttonStyle(.plain)
     }

@@ -150,6 +150,7 @@ private struct ControlRailHost<Lead: View, Foot: View>: ViewModifier {
                         foot()
                     }
                     .environment(\.glassShade, shade)
+                    .environment(\.catchesRain, true)
                 }
         } else {
             content
@@ -170,10 +171,12 @@ struct ControlRail<Content: View, Foot: View>: View {
     var body: some View {
         GeometryReader { geo in
             let column = edge == .trailing ? geo.safeAreaInsets.trailing : geo.safeAreaInsets.leading
-            VStack(spacing: 12) {
-                content
-                Spacer(minLength: 12)
-                foot
+            LiquidGlassGroup {
+                VStack(spacing: 12) {
+                    content
+                    Spacer(minLength: 12)
+                    foot
+                }
             }
             // On the status bar's own centre line, which sits in from the
             // column's middle: it centres on the column less the margin the
@@ -306,9 +309,8 @@ struct RailSunPill: View {
                 }
             }
             .frame(width: Self.width)
-            .background(GlassSurface(shape: Self.shape))
-            .clipShape(Self.shape)
-            .shadow(color: .black.opacity(0.08), radius: 12, y: 2)
+            .hazeGlass(Self.shape)
+            .unlessLiquidGlass { $0.clipShape(Self.shape).shadow(color: .black.opacity(0.08), radius: 12, y: 2) }
         }
     }
 

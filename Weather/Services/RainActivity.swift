@@ -91,11 +91,11 @@ enum RainActivityManager {
             return
         }
 
-        let phase = DayPhase.current(now: bundle.current.date,
+        let phase = SunEstimate(now: bundle.current.date,
                                      sunrise: bundle.today?.sunrise,
                                      sunset: bundle.today?.sunset,
                                      isDay: bundle.current.isDay)
-        let sky = SkyPalette.gradientHexes(phase: phase, kind: bundle.current.condition.kind)
+        let sky = SkyPalette.gradientHexes(sun: phase, kind: bundle.current.condition.kind)
         let content = makeContent(for: nowcast, minutely: bundle.minutely ?? [],
                                   timezone: bundle.timezone, skyHexes: sky, usesInches: usesInches)
 

@@ -170,7 +170,10 @@ private struct LockScreenRain: View {
             // type sits on it comfortably.
             LinearGradient(colors: state.skyHexes.map { Color(hex: $0) },
                            startPoint: .topLeading, endPoint: .bottomTrailing)
+                // Rain comes out of a solid deck.
+                .overlay(WidgetClouds(symbol: "cloud.rain.fill", hexes: state.skyHexes))
                 .overlay(Color.black.opacity(0.34))
+                .clipped()
         }
     }
 }

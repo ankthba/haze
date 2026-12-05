@@ -105,8 +105,8 @@ struct MacSidebar: View {
         }
         .padding(.horizontal, 13)
         .frame(height: 38)
-        .background(GlassSurface(shape: Capsule(), frost: 0.18, blurRadius: 14))
-        .clipShape(Capsule())
+        .hazeGlass(Capsule(), frost: 0.18, blurRadius: 14)
+        .unlessLiquidGlass { $0.clipShape(Capsule()) }
         .accessibilityLabel("Search for a city or airport")
     }
 
@@ -329,12 +329,8 @@ private struct SidebarRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background {
-            if isSelected {
-                GlassSurface(shape: shape, frost: 0.14)
-            }
-        }
-        .clipShape(shape)
+        .hazeGlass(shape, frost: 0.14, isOn: isSelected)
+        .unlessLiquidGlass { $0.clipShape(shape) }
         .contentShape(shape)
         .hoverHighlight(cornerRadius: 14, bleed: 0, enabled: !isSelected)
         .accessibilityElement(children: .combine)
@@ -348,8 +344,8 @@ private struct SidebarRow: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(GlassSurface(shape: Circle()))
-                .clipShape(Circle())
+                .hazeGlass(Circle())
+                .unlessLiquidGlass { $0.clipShape(Circle()) }
         case .flag(let flag):
             Text(flag.isEmpty ? "📍" : flag)
                 .font(.system(size: 17))

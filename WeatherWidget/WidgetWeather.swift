@@ -476,34 +476,77 @@ enum WidgetConditions {
 // MARK: - Sky palette (mirror of the app's SkyPalette / DayPhase)
 
 enum WidgetSky {
-    enum Phase { case night, dawn, day, dusk }
+    /// Where the sun is, estimated from the day's sunrise and sunset, as the
+    /// app's SunEstimate does: enough to colour the sky hour by hour rather
+    /// than in four fixed phases.
+    struct Phase {
+        var elevation: Double
+        var morning: Bool
+        var daylight: Double { WidgetSky.smooth(-8, 6, elevation) }
+    }
+
+    private static func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
+        let t = min(max((x - a) / (b - a), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
 
     static func phase(now: Date, sunrise: Date?, sunset: Date?, isDay: Bool) -> Phase {
-        guard let sunrise, let sunset else { return isDay ? .day : .night }
-        let dawnStart = sunrise.addingTimeInterval(-3600)
-        let dawnEnd = sunrise.addingTimeInterval(75 * 60)
-        let duskStart = sunset.addingTimeInterval(-75 * 60)
-        let duskEnd = sunset.addingTimeInterval(50 * 60)
-        if now < dawnStart || now > duskEnd { return .night }
-        if now <= dawnEnd { return .dawn }
-        if now >= duskStart { return .dusk }
-        return .day
+        guard let sunrise, let sunset, sunset > sunrise else {
+            return Phase(elevation: isDay ? 35 : -30, morning: false)
+        }
+        let length = sunset.timeIntervalSince(sunrise)
+        let noon = min(max(25 + (length / 3600 - 9) * 7.5, 12), 88) * .pi / 180
+        if now >= sunrise && now <= sunset {
+            let f = now.timeIntervalSince(sunrise) / length
+            return Phase(elevation: asin(sin(noon) * sin(.pi * f)) * 180 / .pi, morning: f < 0.5)
+        }
+        let sinceSet = abs(now.timeIntervalSince(sunset))
+        let toRise = min(abs(now.timeIntervalSince(sunrise)),
+                         abs(now.timeIntervalSince(sunrise.addingTimeInterval(86_400))))
+        let rate = sin(noon) * .pi / length * 180 / .pi
+        return Phase(elevation: max(-40, -rate * min(sinceSet, toRise)), morning: toRise < sinceSet)
+    }
+
+    private static func ramp(_ x: Double, _ keys: [(Double, UInt)]) -> UInt {
+        guard let first = keys.first, let last = keys.last else { return 0 }
+        if x <= first.0 { return first.1 }
+        if x >= last.0 { return last.1 }
+        for i in 1..<keys.count where x <= keys[i].0 {
+            let (a, b) = (keys[i - 1], keys[i])
+            return mixHex(a.1, b.1, (x - a.0) / (b.0 - a.0))
+        }
+        return last.1
+    }
+
+    /// The clear sky (top to bottom) with the sun at this height. The same
+    /// keys as the app's SkyPalette.clearStops.
+    private static func clearPalette(_ phase: Phase) -> [UInt] {
+        let e = phase.elevation
+        let top = ramp(e, [(-18, 0x0A1230), (-12, 0x0C1638), (-6, 0x17295F), (-3, 0x1E376B),
+                           (0, 0x2F4E8C), (4, 0x3F6DB4), (10, 0x3F7FD6), (25, 0x3D86E6), (60, 0x2C74DE)])
+        var mid = ramp(e, [(-18, 0x152149), (-12, 0x1B2A5C), (-6, 0x3F4C86), (-3, 0x73557F),
+                           (0, 0x9A7E9C), (4, 0x9DB2D2), (10, 0x7BAEE6), (25, 0x68A4E8), (60, 0x5A9AE8)])
+        var bottom = ramp(e, [(-18, 0x223560), (-12, 0x3A4A7E), (-6, 0x9A6E86), (-3, 0xE89A63),
+                              (0, 0xF4AC6E), (4, 0xF2CDA2), (10, 0xD6E0EC), (25, 0xBCD7F1), (60, 0xB2D2F2)])
+        if phase.morning {
+            let w = 1 - smooth(4, 12, abs(e))
+            mid = mixHex(mid, 0xDCA7BA, 0.20 * w)
+            bottom = mixHex(bottom, 0xF3B9B0, 0.28 * w)
+        }
+        return [top, mid, bottom]
+    }
+
+    /// The weather's mood colour dims with the daylight, so an overcast
+    /// night is dark, not grey.
+    private static func tinted(_ base: [UInt], _ mood: UInt, _ strength: Double, _ phase: Phase) -> [UInt] {
+        guard strength > 0 else { return base }
+        let lit = mixHex(mixHex(mood, 0x000000, 0.70), mood, phase.daylight)
+        return base.map { mixHex($0, lit, strength) }
     }
 
     static func gradientHexes(phase: Phase, kind: WidgetConditions.Kind) -> [UInt] {
-        let base = clearPalette(phase)
         let (moodColor, strength) = mood(kind)
-        guard strength > 0 else { return base }
-        return base.map { mixHex($0, moodColor, strength) }
-    }
-
-    private static func clearPalette(_ phase: Phase) -> [UInt] {
-        switch phase {
-        case .night: return [0x0A1230, 0x152149, 0x223560]
-        case .dawn:  return [0xF3B58C, 0xDCA7BA, 0x96B8E2]
-        case .day:   return [0x3D86E6, 0x68A4E8, 0xBCD7F1]
-        case .dusk:  return [0x1E376B, 0x73557F, 0xE89A63]
-        }
+        return tinted(clearPalette(phase), moodColor, strength, phase)
     }
 
     private static func mood(_ kind: WidgetConditions.Kind) -> (UInt, Double) {

@@ -59,9 +59,8 @@ struct BottomStatusBar: View {
             }
         }
         .frame(height: Self.height)
-        .background(GlassSurface(shape: shape, blurRadius: 16))
-        .clipShape(shape)
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 5)
+        .hazeGlass(shape, blurRadius: 16)
+        .unlessLiquidGlass { $0.clipShape(shape).shadow(color: .black.opacity(0.12), radius: 14, y: 5) }
     }
 
     // MARK: - Away: the way home
@@ -202,8 +201,8 @@ struct BottomStatusBar: View {
             .font(.system(size: 17, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: Self.circle, height: Self.circle)
-            .background(GlassSurface(shape: Circle()))
-            .clipShape(Circle())
+            .hazeGlass(Circle())
+            .unlessLiquidGlass { $0.clipShape(Circle()) }
             .opacity(active ? 1 : 0.55)
     }
 

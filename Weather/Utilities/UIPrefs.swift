@@ -29,6 +29,8 @@ final class UIPrefs {
     static let increaseContrastKey = "ui_increase_contrast"
     static let reduceTransparencyKey = "ui_reduce_transparency"
     static let reduceMotionKey = "ui_reduce_motion"
+    /// Stored as "off" so the display is on for everyone who never chose.
+    static let dynamicWeatherOffKey = "ui_dynamic_weather_off"
 
     /// Serif faces step up one weight everywhere (regular → medium, medium →
     /// semibold), mirroring the system's Bold Text accessibility setting.
@@ -64,6 +66,16 @@ final class UIPrefs {
         didSet { UserDefaults.standard.set(reduceMotionOverride, forKey: Self.reduceMotionKey) }
     }
 
+    /// Cloud, rain, snow and the rest drawn over the sky as they are outside.
+    /// Off leaves the plain gradient.
+    var dynamicWeather: Bool {
+        didSet { UserDefaults.standard.set(!dynamicWeather, forKey: Self.dynamicWeatherOffKey) }
+    }
+
+    /// Every glass surface is the system's Liquid Glass wherever the OS has
+    /// it; the app's own frosted material is only what older systems get.
+    let liquidGlass = true
+
     // MARK: - System accessibility mirrors (tracked, refreshed on change)
 
     private(set) var systemBoldText: Bool
@@ -77,6 +89,7 @@ final class UIPrefs {
         increaseContrastOverride = d.bool(forKey: Self.increaseContrastKey)
         reduceTransparencyOverride = d.bool(forKey: Self.reduceTransparencyKey)
         reduceMotionOverride = d.bool(forKey: Self.reduceMotionKey)
+        dynamicWeather = !d.bool(forKey: Self.dynamicWeatherOffKey)
 
         #if canImport(UIKit)
         systemBoldText = UIAccessibility.isBoldTextEnabled

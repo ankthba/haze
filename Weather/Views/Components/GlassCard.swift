@@ -40,6 +40,13 @@ struct GlassSurface<S: InsettableShape>: View {
     @Environment(\.glassShade) private var shade
 
     var body: some View {
+        frosted
+            // Tell the precipitation where this surface is, so drops land on it.
+            .rainCollider()
+    }
+
+    /// The app's own frosted material.
+    private var frosted: some View {
         ZStack {
             BackdropBlurView(radius: blurRadius)
                 .clipShape(shape)
@@ -104,6 +111,86 @@ struct GlassSurface<S: InsettableShape>: View {
     }
 }
 
+// MARK: - One glass, two materials
+
+/// Whether the app's glass is the system's Liquid Glass (the switch in
+/// Settings, on an OS that has it) rather than its own frosted material.
+enum HazeGlassMode {
+    static var isLiquid: Bool {
+        if #available(iOS 26.0, macOS 26.0, *) { return UIPrefs.shared.liquidGlass }
+        return false
+    }
+}
+
+/// Puts the app's glass under a view. Frosted, that is a GlassSurface behind
+/// it. Liquid, the view itself becomes the system's glass and nothing of the
+/// app's is drawn around it: callers keep their own rims, clips and shadows
+/// inside `unlessLiquidGlass`.
+private struct HazeGlass<S: InsettableShape>: ViewModifier {
+    var shape: S
+    var frost: Double
+    var blurRadius: CGFloat
+    var interactive: Bool
+    var tint: Color?
+    var isOn: Bool
+    @Environment(\.glassShade) private var shade
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, macOS 26.0, *), UIPrefs.shared.liquidGlass {
+            content
+                .glassEffect(glass, in: shape)
+                .rainCollider()
+        } else {
+            content.background {
+                if isOn { GlassSurface(shape: shape, frost: frost, blurRadius: blurRadius) }
+            }
+        }
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
+    private var glass: Glass {
+        guard isOn else { return .identity }
+        // Clear glass: the sky comes through and bends at the rim. The regular
+        // kind goes to a dark grey slab under the app's dark appearance.
+        var glass: Glass = .clear
+        if let tint {
+            glass = glass.tint(tint)
+        } else if shade > 0 {
+            glass = glass.tint(.black.opacity(shade * 0.5))
+        }
+        return interactive ? glass.interactive() : glass
+    }
+}
+
+extension View {
+    func hazeGlass<S: InsettableShape>(_ shape: S, frost: Double = 0.10, blurRadius: CGFloat = 12,
+                                       interactive: Bool = false, tint: Color? = nil,
+                                       isOn: Bool = true) -> some View {
+        modifier(HazeGlass(shape: shape, frost: frost, blurRadius: blurRadius,
+                           interactive: interactive, tint: tint, isOn: isOn))
+    }
+
+    /// Finishing touches that belong to the frosted material only.
+    @ViewBuilder
+    func unlessLiquidGlass<V: View>(@ViewBuilder _ transform: (Self) -> V) -> some View {
+        if HazeGlassMode.isLiquid { self } else { transform(self) }
+    }
+}
+
+/// Lets neighbouring pieces of Liquid Glass (the rail's buttons) share one
+/// sampling pass and blend as the system intends. Frosted, it is nothing.
+struct LiquidGlassGroup<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        if #available(iOS 26.0, macOS 26.0, *), UIPrefs.shared.liquidGlass {
+            GlassEffectContainer { content }
+        } else {
+            content
+        }
+    }
+}
+
 // NOTE: Sub-page sheets draw their own SkyBackground over a clear
 // presentation background. Do not attempt a translucent blur tray: neither
 // custom effect views nor hand-stacked materials can sample the screen
@@ -115,6 +202,22 @@ struct GlassSurface<S: InsettableShape>: View {
 /// read as part of the same family as the cards.
 struct CardButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
+        // With Liquid Glass on, the button is the system's glass and nothing
+        // else: its own press response, highlights and shadow, with none of
+        // the app's drawn over or clipped around it.
+        if UIPrefs.shared.liquidGlass, #available(iOS 26.0, macOS 26.0, *) {
+            configuration.label
+                .foregroundStyle(.white)
+                .glassEffect(.clear.interactive(), in: Circle())
+                .rainCollider()
+                .sensoryFeedback(.impact(weight: .light, intensity: 0.85),
+                                 trigger: configuration.isPressed) { _, pressed in pressed }
+        } else {
+            frosted(configuration)
+        }
+    }
+
+    private func frosted(_ configuration: Configuration) -> some View {
         configuration.label
             .foregroundStyle(.white)
             .background(GlassSurface(shape: Circle()))

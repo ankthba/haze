@@ -280,10 +280,7 @@ struct RadarView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 16)
-        .background(
-            GlassSurface(shape: RoundedRectangle(cornerRadius: 26, style: .continuous),
-                         blurRadius: 16)
-        )
+        .hazeGlass(RoundedRectangle(cornerRadius: 26, style: .continuous), blurRadius: 16)
     }
 
     private func placeholder(icon: String, text: String, pulse: Bool = false) -> some View {

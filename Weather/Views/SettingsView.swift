@@ -310,6 +310,8 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 14) {
                 CardLabel(systemImage: "rectangle.grid.1x2", title: "Home Screen")
 
+                settingToggle("Dynamic weather display", isOn: $prefs.dynamicWeather)
+                Divider().overlay(Color.white.opacity(0.12))
                 settingToggle("Daily brief", isOn: $viewModel.showDailyBrief)
                 Divider().overlay(Color.white.opacity(0.12))
                 settingToggle("72-hour trend chart", isOn: $viewModel.showTrendCard)
@@ -320,7 +322,7 @@ struct SettingsView: View {
                 Divider().overlay(Color.white.opacity(0.12))
                 settingToggle("Sunrise & sunset", isOn: $viewModel.showSunCard)
 
-                Text("Hide the cards you don't reach for; the forecast itself always stays.")
+                Text("Dynamic weather draws the clouds, rain, snow and lightning outside over the sky; off leaves the plain gradient. Hide the cards you don't reach for; the forecast itself always stays.")
                     .font(.serif(.caption))
                     .foregroundStyle(.white.opacity(0.6))
                     .fixedSize(horizontal: false, vertical: true)
@@ -603,9 +605,8 @@ struct SettingsView: View {
                         .foregroundStyle(.white)
                         .padding(.vertical, 6)
                         .padding(.horizontal, 12)
-                        .background(GlassSurface(shape: Capsule(), frost: 0.08))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6))
+                        .hazeGlass(Capsule(), frost: 0.08, interactive: true)
+                        .unlessLiquidGlass { $0.clipShape(Capsule()).overlay(Capsule().strokeBorder(.white.opacity(0.22), lineWidth: 0.6)) }
                 }
                 .buttonStyle(.plain)
                 .disabled(notificationsDenied)
@@ -968,7 +969,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
-        .background(GlassSurface(shape: Capsule(), frost: 0.18, blurRadius: 14))
+        .hazeGlass(Capsule(), frost: 0.18, blurRadius: 14)
     }
 
     private var weatherNextKeyTextField: some View {

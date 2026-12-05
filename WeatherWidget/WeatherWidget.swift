@@ -185,13 +185,13 @@ struct WeatherWidgetEntryView: View {
                 .containerBackground(for: .widget) { Color.clear }
         case .systemSmall:
             SmallWidgetView(snapshot: snapshot)
-                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes) }
+                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes, symbol: snapshot.conditionSymbol) }
         case .systemLarge:
             LargeWidgetView(snapshot: snapshot)
-                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes) }
+                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes, symbol: snapshot.conditionSymbol) }
         default:
             MediumWidgetView(snapshot: snapshot)
-                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes) }
+                .containerBackground(for: .widget) { WidgetCardBackground(hexes: snapshot.skyHexes, symbol: snapshot.conditionSymbol) }
         }
     }
 }
