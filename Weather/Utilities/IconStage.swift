@@ -161,7 +161,8 @@ struct IconStage: View {
                                                           push: scene.slant * t),
                                     date: date, still: false)
                 }
-                wordmark(side: side)
+                // (`-hazeIconWord 0`: the sky alone, for an icon built in layers.)
+                if number("hazeIconWord", 1) > 0 { wordmark(side: side) }
                 if scene.hasFall {
                     // The app's own snow, falling in a smaller room so the
                     // flakes and the drift read at the size of an icon. It
