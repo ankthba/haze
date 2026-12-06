@@ -28,6 +28,19 @@ struct MenuBarLabel: View {
         }
         // The label lives as long as the app; so does the clock it starts.
         .task { RefreshClock.start(viewModel) }
+        #if DEBUG
+        // `-hazePanelWindow`: the panel in an ordinary window, to look at it
+        // without a click on the menu bar.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-hazePanelWindow") else { return }
+            let window = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 340, height: 420),
+                                  styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            window.title = "Panel"
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: MenuBarPanel(viewModel: viewModel))
+            window.orderFront(nil)
+        }
+        #endif
     }
 }
 
@@ -55,6 +68,19 @@ struct MenuBarPanel: View {
         Task { await viewModel.refresh() }
     }
 
+    /// The page's own sky for this reading: the same cloud over the same
+    /// place, so the panel and the window never show two different days.
+    private func skyScene(_ bundle: WeatherBundle, now: Date) -> SkyScene? {
+        guard UIPrefs.shared.dynamicWeather else { return nil }
+        return SkyScene.make(
+            current: bundle.currentReading(at: now),
+            hour: bundle.hourly.last { $0.date <= now },
+            placeID: bundle.place.id,
+            speedUnit: viewModel.speedUnit,
+            precipInInches: viewModel.precipUnit.apiValue(temperatureUnit: viewModel.temperatureUnit) == "inch",
+            now: now, sunrise: bundle.today?.sunrise, sunset: bundle.today?.sunset)
+    }
+
     @ViewBuilder
     private func panel(now: Date) -> some View {
         ZStack {
@@ -64,6 +90,23 @@ struct MenuBarPanel: View {
                               now: now,
                               sunrise: bundle.today?.sunrise,
                               sunset: bundle.today?.sunset)
+                if let scene = skyScene(bundle, now: now) {
+                    // The rendered sky, standing on its own here: the window's
+                    // is carried by SkyStage, and two views driving that one
+                    // stage would pull it back and forth.
+                    let still = SkyWeatherLayer.isStill
+                    FrameTimeline(fast: scene.hasFall || scene.storm > 0, paused: still) { date in
+                        let t = date.timeIntervalSince(SkyWeatherLayer.epoch) + 40
+                        SkyWeatherLayer(frame: SkyStage.Frame(scene: scene,
+                                                              travelX: scene.driftX * t,
+                                                              travelY: scene.driftY * t,
+                                                              push: scene.slant * t),
+                                        date: date, still: still)
+                    }
+                    // Type keeps its contrast over a bright cloud.
+                    LinearGradient(colors: [.black.opacity(0.10), .black.opacity(0.26)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
                 content(bundle, current: current)
             } else {
                 LinearGradient(colors: [Color(hex: 0x3D86E6), Color(hex: 0xBCD7F1)],
@@ -79,21 +122,36 @@ struct MenuBarPanel: View {
         }
     }
 
+    /// What is about to fall, when something is; the day's brief otherwise.
+    private func line(_ bundle: WeatherBundle) -> (symbol: String?, text: String)? {
+        if let sentence = viewModel.nowcast?.sentence(timezone: bundle.timezone, voice: viewModel.voice,
+                                                      snow: bundle.current.condition.isSnowy) {
+            return (bundle.current.condition.isSnowy ? "snowflake" : "umbrella.fill", sentence)
+        }
+        return viewModel.briefText.isEmpty ? nil : (nil, viewModel.briefText)
+    }
+
     private func content(_ bundle: WeatherBundle, current: CurrentWeather) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Fmt.longDate(current.date, timezone: bundle.timezone))
-                    .font(.serif(.caption, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.75))
-                Text(bundle.place.name)
-                    .font(.serif(.title2, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Fmt.longDate(current.date, timezone: bundle.timezone))
+                        .font(.serif(.caption, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text(bundle.place.name)
+                        .font(.serif(.title2, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                round("arrow.clockwise", "Refresh") {
+                    Task { await viewModel.refresh(userInitiated: true) }
+                }
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(Fmt.tempDegree(current.temperature))
-                    .font(.displaySerif(size: 58))
+                    .font(.displaySerif(size: 64))
                     .foregroundStyle(.white)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(current.condition.description)
@@ -110,12 +168,36 @@ struct MenuBarPanel: View {
                 }
             }
 
-            if !viewModel.briefText.isEmpty {
-                Text(viewModel.briefText)
-                    .font(.serif(.footnote, italic: true))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+            if let alert = bundle.alerts?.first(where: \.isUrgent) ?? bundle.alerts?.first {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(alert.isUrgent ? Color(hex: 0xFF7A6B) : Color(hex: 0xF5C46B))
+                    Text(alert.event)
+                        .font(.serif(.footnote, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .hazeGlass(Capsule())
+                .unlessLiquidGlass { $0.clipShape(Capsule()) }
+                .accessibilityElement(children: .combine)
+            }
+
+            if let line = line(bundle) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    if let symbol = line.symbol {
+                        Image(systemName: symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    Text(line.text)
+                        .font(.serif(.footnote, italic: true))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             HStack(spacing: 0) {
@@ -129,7 +211,7 @@ struct MenuBarPanel: View {
                     VStack(spacing: 6) {
                         Text(label)
                             .font(.serif(.caption2, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(.white.opacity(isNow ? 1 : 0.75))
                         Image(systemName: symbol)
                             .symbolRenderingMode(.multicolor)
                             .font(.system(size: 16))
@@ -143,12 +225,13 @@ struct MenuBarPanel: View {
                     .accessibilityLabel("\(label), \(isNow ? current.condition.description : hour.condition.description), \(temperature)")
                 }
             }
-            .padding(.vertical, 10)
-            .overlay(alignment: .top) { hairline }
-            .overlay(alignment: .bottom) { hairline }
+            .padding(.vertical, 14)
+            .padding(.horizontal, 6)
+            .hazeGlass(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .unlessLiquidGlass { $0.clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous)) }
 
-            HStack {
-                Button("Open Haze") {
+            HStack(spacing: 10) {
+                Button {
                     NSApp.activate()
                     // The page is one window: an open one (minimised, or
                     // behind other apps) comes forward, and a new one opens
@@ -159,27 +242,39 @@ struct MenuBarPanel: View {
                     } else {
                         openWindow(id: MacWindows.mainWindowID)
                     }
+                } label: {
+                    Text("Open Haze")
+                        .font(.serif(.footnote, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .hazeGlass(Capsule(), interactive: true)
+                        .unlessLiquidGlass { $0.clipShape(Capsule()) }
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
                 .keyboardShortcut(.defaultAction)
-                Spacer()
-                Button("Refresh") {
-                    Task { await viewModel.refresh(userInitiated: true) }
-                }
-                Button("Quit") {
-                    NSApp.terminate(nil)
-                }
-                .keyboardShortcut("q")
+
+                round("power", "Quit Haze") { NSApp.terminate(nil) }
+                    .keyboardShortcut("q")
             }
-            .font(.serif(.footnote, weight: .medium))
-            .buttonStyle(.plain)
-            .foregroundStyle(.white.opacity(0.9))
         }
         .padding(20)
     }
 
-    private var hairline: some View {
-        Rectangle()
-            .fill(.white.opacity(0.18))
-            .frame(height: 0.6)
+    /// A small round glass button, like the page's own.
+    private func round(_ symbol: String, _ name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .hazeGlass(Circle(), interactive: true)
+                .unlessLiquidGlass { $0.clipShape(Circle()) }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help(name)
+        .accessibilityLabel(name)
     }
 }

@@ -120,11 +120,13 @@ struct MacRootView: View {
                         if windows.sidebarVisible {
                             MacSidebar(viewModel: viewModel, summaries: summaries, windows: windows)
                                 .frame(width: sidebarWidth)
+                                .environment(\.catchesRain, true)
                                 .transition(.move(edge: .leading).combined(with: .opacity))
                         }
                         if !expanded {
                             MacDetail(viewModel: viewModel, windows: windows)
                                 .frame(width: detailWidth)
+                                .environment(\.catchesRain, true)
                                 .clipShape(ColumnClip(
                                     leadingBleed: detailIsFirst ? leadingBleed : 0,
                                     trailingBleed: windows.panel == nil ? trailingBleed : 0,
@@ -167,6 +169,14 @@ struct MacRootView: View {
                 // sit on it); nothing is held back for a title bar.
                 .ignoresSafeArea(.container, edges: .top)
                 #endif
+
+                // The nearest rain, hail and snow fall in front of the window
+                // and land on its glass, as they do on the phone's page.
+                if let skyScene {
+                    PrecipitationOverlay(scene: skyScene)
+                        .ignoresSafeArea()
+                    PrecipitationFrontOverlay()
+                }
 
             } else {
                 intro
