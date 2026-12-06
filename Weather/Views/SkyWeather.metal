@@ -5,9 +5,11 @@
 //  The sky itself, drawn over the gradient, back to front: stars, a veil of
 //  high cirrus, the main deck of cloud seen from
 //  below (lit from the sun's side, receding toward the horizon, carried by
-//  the wind), lightning, fog, and the far sheets of rain or snow. The nearest
-//  drops, the ones that land on things, are PrecipitationOverlay's.
-//  One pass, driven by SkyWeatherLayer from a SkyScene.
+//  the wind), lightning and fog in one pass (skyWeather), then the far sheets
+//  of rain or snow in another (skyFall), so the fall can be redrawn every
+//  frame without redrawing the cloud. The nearest drops, the ones that land
+//  on things, are PrecipitationOverlay's. Driven by SkyWeatherLayer from a
+//  SkyScene.
 //
 
 #include <metal_stdlib>
@@ -15,7 +17,11 @@
 using namespace metal;
 
 static float hash11(float n) {
-    return fract(sin(n * 127.1) * 43758.5453);
+    // No sine: the fall asks for this a couple of dozen times a pixel.
+    n = fract(n * 0.1031);
+    n *= n + 33.33;
+    n *= n + n;
+    return fract(n);
 }
 
 static float hash21(float2 p) {
@@ -83,7 +89,7 @@ static float rainSheet(float2 pos, float t, float z, float amount, float slant, 
 /// One sheet of snow. Flakes ride a slow turbulence, so they wander and
 /// bunch the way real snow does instead of sinking in columns. Far sheets
 /// are fine and crisp; the nearest flakes are large and out of focus.
-static float snowSheet(float2 pos, float t, float z, float amount, float slant, float seed) {
+static float snowSheet(float2 pos, float2 wander, float t, float z, float amount, float slant, float seed) {
     float zz = z * z;
     // Small cells, most of them empty, each flake anywhere inside its own,
     // and every sheet's lattice turned a different way: filled, centred cells
@@ -94,8 +100,11 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
     pos = float2(cos(turn) * pos.x - sin(turn) * pos.y, sin(turn) * pos.x + cos(turn) * pos.y);
     float2 down = float2(-sin(turn), cos(turn));         // which way is down, after the turn
     float2 across = float2(cos(turn), sin(turn));
-    float2 flow = float2(valueNoise(pos * 0.0042 + float2(t * 0.11, seed)) - 0.5,
-                         valueNoise(pos * 0.0042 + float2(seed, t * 0.09)) - 0.5);
+    // One slow turbulence for the whole fall (the air is the same air), which
+    // each sheet feels from its own side, so they don't wander in step.
+    float swing = seed * 2.1;
+    float2 flow = float2(cos(swing) * wander.x - sin(swing) * wander.y,
+                         sin(swing) * wander.x + cos(swing) * wander.y);
     pos += flow * mix(10.0, 48.0, z);
     pos -= down * (t * speed);
     pos -= across * (speed * slant * 3.0 + t * 6.0 * sin(seed * 2.3));   // slant: wind's push so far
@@ -117,9 +126,8 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
                                   float4 look,          // seed x, seed y, cell scale, edge softness
                                   float2 light, half4 lit, half4 shade,
                                   float stars,
-                                  float rain, float snow, float storm, float fog,
-                                  float2 drift,        // how far the wind has carried the cloud so far
-                                  float2 slant)        // rain's lean, and how far it has pushed the snow
+                                  float storm, float fog,
+                                  float2 drift)        // how far the wind has carried the cloud so far
 {
     float2 size = bounds.zw;
     float2 uv = position / size;
@@ -177,8 +185,11 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
     float slot = 0.0;
     if (storm > 0.0) {
         slot = floor(time / 7.0);
-        float ft = time - slot * 7.0 - hash11(slot) * 4.0;
-        float strike = step(0.35, hash11(slot + 9.0)) * step(0.0, ft);
+        // Plain products, not the sine hash: SkyWeatherLayer.flash works the
+        // same sums on the CPU to light the near rain in step, and a sine
+        // does not come out the same on both.
+        float ft = time - slot * 7.0 - fract(slot * 0.61803) * 4.0;
+        float strike = step(0.35, fract(slot * 0.38197 + 0.25)) * step(0.0, ft);
         flash = storm * strike * (exp(-ft * 7.0) + 0.6 * step(0.18, ft) * exp(-(ft - 0.18) * 10.0));
     }
 
@@ -246,7 +257,25 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
         over(rgb, alpha, mix(float3(shade.rgb), float3(lit.rgb), 0.62), veil);
     }
 
-    // MARK: Precipitation — the far sheets, in front of the cloud.
+    return half4(half3(rgb), half(alpha));
+}
+
+/// The far sheets of rain or snow, in front of the cloud. Their own pass: the
+/// fall moves every frame the display has, where the sky behind only drifts
+/// and is redrawn far less often.
+[[ stitchable ]] half4 skyFall(float2 position, half4 color,
+                               float4 bounds, float scale, float time, half4 lit,
+                               float rain, float snow,
+                               float2 slant)        // rain's lean, and how far it has pushed the snow
+{
+    // Drawn smaller than the screen and scaled up (see SkyWeatherLayer):
+    // work in the screen's points all the same.
+    position *= scale;
+    float2 size = bounds.zw * scale;
+    float2 uv = position / size;
+    float3 rgb = float3(0.0);
+    float alpha = 0.0;
+
     if (rain > 0.001) {
         // Kept short of the float precision cliff on long sessions.
         float t = fmod(time, 900.0);
@@ -273,12 +302,14 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
         over(rgb, alpha, fallColor, fall * onset);
     } else if (snow > 0.001) {
         float amount = mix(0.25, 0.92, snow);
-        float fall = snowSheet(position, time, 0.00, amount, slant.y, 1.0)
-                   + snowSheet(position, time, 0.22, amount, slant.y, 2.0)
-                   + snowSheet(position, time, 0.44, amount, slant.y, 3.0)
-                   + snowSheet(position, time, 0.66, amount * 0.9, slant.y, 4.0)
-                   + snowSheet(position, time, 0.84, amount * 0.6, slant.y, 5.0)
-                   + snowSheet(position, time, 1.00, amount * 0.35, slant.y, 6.0);
+        float2 wander = float2(valueNoise(position * 0.0042 + float2(time * 0.11, 1.0)) - 0.5,
+                               valueNoise(position * 0.0042 + float2(1.0, time * 0.09)) - 0.5);
+        float fall = snowSheet(position, wander, time, 0.00, amount, slant.y, 1.0)
+                   + snowSheet(position, wander, time, 0.22, amount, slant.y, 2.0)
+                   + snowSheet(position, wander, time, 0.44, amount, slant.y, 3.0)
+                   + snowSheet(position, wander, time, 0.66, amount * 0.9, slant.y, 4.0)
+                   + snowSheet(position, wander, time, 0.84, amount * 0.6, slant.y, 5.0)
+                   + snowSheet(position, wander, time, 1.00, amount * 0.35, slant.y, 6.0);
         // Falling snow whitens the distance.
         over(rgb, alpha, float3(1.0), snow * 0.10 * smoothstep(0.1, 1.0, uv.y));
         over(rgb, alpha, float3(1.0), saturate(fall) * smoothstep(0.0, 0.12, snow));

@@ -64,8 +64,8 @@ struct PrecipitationOverlay: View {
 
     var body: some View {
         content
-            .task(id: scene.hasFall) {
-                if scene.hasFall {
+            .task(id: scene.hasNear) {
+                if scene.hasNear {
                     lingering = true
                     PrecipFront.shared.active = true
                 } else {
@@ -78,17 +78,18 @@ struct PrecipitationOverlay: View {
     }
 
     @ViewBuilder private var content: some View {
-        if (scene.hasFall || lingering) && !SkyWeatherLayer.isStill {
+        if (scene.hasNear || lingering) && !SkyWeatherLayer.isStill {
             // (The shader draws the many far drops; these are the few near ones.)
             GeometryReader { geo in
                 let origin = geo.frame(in: .global).origin
-                TimelineView(.animation) { timeline in
+                // Fog alone only drifts: it has no need of every frame.
+                FrameTimeline(fast: scene.hasFall || lingering) { date in
                     let surfaces = PrecipColliders.shared.rects
                     let ids = Array(surfaces.keys)
                     let colliders = ids.map { surfaces[$0]!.offsetBy(dx: -origin.x, dy: -origin.y) }
                     Canvas { context, size in
                         sim.origin = origin
-                        sim.step(to: timeline.date, size: size, scene: scene, ids: ids, colliders: colliders)
+                        sim.step(to: date, size: size, scene: scene, ids: ids, colliders: colliders)
                         sim.draw(in: &context)
                     }
                 }
@@ -115,9 +116,9 @@ struct PrecipitationFrontOverlay: View {
         if PrecipFront.shared.active && !SkyWeatherLayer.isStill {
             GeometryReader { geo in
                 let origin = geo.frame(in: .global).origin
-                TimelineView(.animation) { timeline in
+                FrameTimeline(fast: true) { date in
                     Canvas { context, _ in
-                        _ = timeline.date
+                        _ = date
                         let sim = PrecipSim.shared
                         sim.drawFront(in: &context,
                                       shift: CGPoint(x: sim.origin.x - origin.x, y: sim.origin.y - origin.y))
@@ -171,6 +172,14 @@ nonisolated final class PrecipSim {
     private var wet: [UUID: CGFloat] = [:]
     /// Drifts a falling slab has just hit hard enough to shake loose.
     private var shaken: [(id: UUID, x: CGFloat)] = []
+    /// The lightning's brightness this frame, and how thick the fog is.
+    private var flash: CGFloat = 0
+    private var fog: CGFloat = 0
+    #if DEBUG
+    private static let countsFrames = ProcessInfo.processInfo.arguments.contains("-hazeFPS")
+    private var frames = 0
+    private var counted = Date()
+    #endif
     /// Where this layer's canvas stands on the screen, for the front layer.
     var origin: CGPoint = .zero
     private var last: Date?
@@ -467,8 +476,25 @@ nonisolated final class PrecipSim {
         last = date
         size = newSize
         clock += dt
+        #if DEBUG
+        // `-hazeFPS`: how often this layer is really drawn, once a second.
+        if Self.countsFrames {
+            frames += 1
+            if date.timeIntervalSince(counted) >= 1 {
+                print("haze-fps \(frames) thermal \(ProcessInfo.processInfo.thermalState.rawValue)")
+                frames = 0
+                counted = date
+            }
+        }
+        #endif
         guard size.width > 0, size.height > 0 else { return }
-        onset = scene.hasFall ? min(1, onset + dt / 1.3) : max(0, onset - dt / 0.9)
+        onset = scene.hasNear ? min(1, onset + dt / 1.3) : max(0, onset - dt / 0.9)
+        flash = CGFloat(SkyWeatherLayer.flash(storm: scene.storm, at: date))
+        fog = CGFloat(scene.fog)
+        // Fog wets what it touches: slowly, but enough to drip now and then.
+        if fog > 0.08 {
+            for id in ids { wet[id, default: 0] += fog * 0.05 * dt }
+        }
         let area = size.width * size.height / (400 * 800)
         let slant = CGFloat(scene.slant)
 
@@ -681,6 +707,45 @@ nonisolated final class PrecipSim {
 
     func draw(in context: inout GraphicsContext) {
         context.opacity = Double(onset * onset * (3 - 2 * onset))
+        if fog > 0.08 {
+            // Fog near enough to see moving: a few broad wisps crossing the
+            // page at their own speeds, thicker toward the ground.
+            for k in 0..<7 {
+                let n = CGFloat(k)
+                let radius = 150 + 130 * lump(n * 1.9, 3)
+                let speed = 5 + 9 * lump(n * 2.7, 11)
+                let span = size.width + radius * 2
+                let x = (lump(n * 3.3, 19) * span + clock * speed).truncatingRemainder(dividingBy: span) - radius
+                let y = size.height * (0.18 + 0.78 * lump(n * 4.1, 29)) + sin(clock * 0.13 + n * 1.7) * 18
+                var wisp = context
+                wisp.translateBy(x: x, y: y)
+                wisp.scaleBy(x: 1, y: 0.42)
+                let thick = fog * (0.05 + 0.07 * y / size.height)
+                wisp.fill(Path(ellipseIn: CGRect(x: -radius, y: -radius, width: radius * 2, height: radius * 2)),
+                          with: .radialGradient(Gradient(colors: [.white.opacity(thick), .white.opacity(thick * 0.5),
+                                                                  .white.opacity(0)]),
+                                                center: .zero, startRadius: 0, endRadius: radius))
+            }
+        }
+        if flash > 0.02 {
+            // Lightning catches the top of everything out in the weather.
+            for rect in rects where rect.maxY > 0 && rect.minY < size.height {
+                var rim = Path()
+                var x = rect.minX + 3
+                var started = false
+                while x <= rect.maxX - 3 {
+                    if let edge = top(of: rect, at: x) {
+                        if started { rim.addLine(to: CGPoint(x: x, y: edge - 0.4)) }
+                        else { rim.move(to: CGPoint(x: x, y: edge - 0.4)); started = true }
+                    }
+                    x += 3
+                }
+                context.stroke(rim, with: .color(Color(red: 0.86, green: 0.90, blue: 1).opacity(Double(min(1, flash)) * 0.75)),
+                               lineWidth: 1.6)
+            }
+        }
+        // And every drop in the air with it.
+        let lit = 1 + 2.6 * min(1, flash)
         for d in drops {
             let tail = CGPoint(x: d.x - d.vx / d.vy * d.length, y: d.y - d.length)
             let head = CGPoint(x: d.x, y: d.y)
@@ -688,7 +753,7 @@ nonisolated final class PrecipSim {
             path.move(to: tail)
             path.addLine(to: head)
             context.stroke(path,
-                           with: .linearGradient(Gradient(colors: [.white.opacity(0), .white.opacity(d.alpha)]),
+                           with: .linearGradient(Gradient(colors: [.white.opacity(0), .white.opacity(min(1, d.alpha * lit))]),
                                                  startPoint: tail, endPoint: head),
                            style: StrokeStyle(lineWidth: d.width, lineCap: .round))
         }

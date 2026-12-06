@@ -54,6 +54,9 @@ struct SkyScene: Equatable {
     var slant: Double = 0.04
 
     var hasFall: Bool { rain > 0 || snow > 0 || hail > 0 }
+    /// Whether anything stands in front of the page: something falling, or
+    /// fog thick enough to drift between the reader and the cards.
+    var hasNear: Bool { hasFall || fog > 0.08 }
 
     /// Whether this is the same cloud as another scene's (the same place on
     /// the same day), so one can turn into the other instead of replacing it.
@@ -102,7 +105,9 @@ struct SkyScene: Equatable {
         #if DEBUG
         // The same override SkyBackground honours; a forced sky has no
         // measurements behind it, so it falls back to the code's own defaults.
-        if let forced = UserDefaults.standard.object(forKey: "debug_sky_code") as? Int {
+        // (Read as a number however it was written: a launch argument arrives as text.)
+        if UserDefaults.standard.object(forKey: "debug_sky_code") != nil {
+            let forced = UserDefaults.standard.integer(forKey: "debug_sky_code")
             code = forced
             measured = false
         }

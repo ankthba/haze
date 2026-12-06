@@ -30,26 +30,87 @@ struct SkyWeatherLayer: View {
     /// rebuilt.
     static let epoch = Date()
 
+    /// How bright the lightning is at `date`, 0 between strikes: the shader's
+    /// own timing (SkyWeather.metal, "Sheet lightning timing"), sum for sum,
+    /// so what stands in front of the sky can be lit by the same flash.
+    static func flash(storm: Double, at date: Date) -> Double {
+        guard storm > 0 else { return 0 }
+        let time = Float(date.timeIntervalSince(epoch) + 40)
+        let slot = (time / 7).rounded(.down)
+        func fract(_ v: Float) -> Float { v - v.rounded(.down) }
+        let ft = time - slot * 7 - fract(slot * 0.61803) * 4
+        guard ft >= 0, fract(slot * 0.38197 + 0.25) >= 0.35 else { return 0 }
+        let glow = exp(-ft * 7) + (ft >= 0.18 ? 0.6 * exp(-(ft - 0.18) * 10) : 0)
+        return storm * Double(glow)
+    }
+
     /// Whether the weather should hold still.
     static var isStill: Bool {
         UIPrefs.shared.reduceMotion || ProcessInfo.processInfo.isLowPowerModeEnabled
     }
 
+    /// The sky behind the fall as it was last drawn. Cloud only drifts, so
+    /// it is redrawn thirty times a second at most (every frame while
+    /// lightning is going off in it or it is giving way to another place's)
+    /// and kept as a picture in between; only the rain or snow in front
+    /// is drawn every frame the display has.
+    private final class Held {
+        var frame: SkyStage.Frame?
+        var time = 0.0
+        var stamp = Date.distantPast
+    }
+    @State private var held = Held()
+    @Environment(\.displayScale) private var displayScale
+
     var body: some View {
         let time = still ? 40 : date.timeIntervalSince(Self.epoch) + 40
-        ZStack {
-            if let leaving = frame.leaving {
-                sky(leaving, time: time).opacity(1 - frame.arrival)
+        let urgent = still || frame.leaving != nil
+            || Self.flash(storm: frame.scene?.storm ?? 0, at: date) > 0.003
+        let age = date.timeIntervalSince(held.stamp)
+        if urgent || held.frame == nil || age >= 0.030 || age < 0 {
+            held.frame = frame; held.time = time; held.stamp = date
+        }
+        let back = held.frame ?? frame
+        return ZStack {
+            ZStack {
+                if let leaving = back.leaving {
+                    sky(leaving, frame: back, time: held.time).opacity(1 - back.arrival)
+                }
+                if let scene = back.scene {
+                    sky(scene, frame: back, time: held.time).opacity(back.leaving == nil ? 1 : back.arrival)
+                }
             }
-            if let scene = frame.scene {
-                sky(scene, time: time).opacity(frame.leaving == nil ? 1 : frame.arrival)
+            .drawingGroup()
+            if let scene = frame.scene, !still,
+               scene.rain > 0.001 || scene.snow > 0.001 {
+                // On a 3x screen the fall is drawn at 2x and scaled up: it is
+                // soft, moving and faint, and the pixels saved are what lets
+                // it run at the display's full rate.
+                let k: CGFloat = displayScale >= 3 ? 1.5 : 1
+                GeometryReader { geo in
+                    Rectangle()
+                        .fill(.white)
+                        .colorEffect(ShaderLibrary.skyFall(
+                            .boundingRect,
+                            .float(k),
+                            .float(time),
+                            .color(Color(hex: scene.lit)),
+                            .float(scene.rain),
+                            .float(scene.snow),
+                            .float2(scene.slant, frame.push)
+                        ))
+                        .frame(width: geo.size.width / k, height: geo.size.height / k)
+                        .drawingGroup()
+                        .scaleEffect(k, anchor: .topLeading)
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                }
             }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
-    private func sky(_ scene: SkyScene, time: Double) -> some View {
+    private func sky(_ scene: SkyScene, frame: SkyStage.Frame, time: Double) -> some View {
         Rectangle()
             .fill(.white)
             .colorEffect(ShaderLibrary.skyWeather(
@@ -64,12 +125,9 @@ struct SkyWeatherLayer: View {
                 .color(Color(hex: scene.lit)),
                 .color(Color(hex: scene.shade)),
                 .float(scene.stars),
-                .float(still ? 0 : scene.rain),
-                .float(still ? 0 : scene.snow),
                 .float(still ? 0 : scene.storm),
                 .float(scene.fog),
-                .float2(frame.travelX, frame.travelY),
-                .float2(scene.slant, frame.push)
+                .float2(frame.travelX, frame.travelY)
             ))
     }
 }

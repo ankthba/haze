@@ -269,7 +269,9 @@ struct SkyBackground: View {
     /// `defaults write <bundle id> debug_sky_code -int 95` (a WMO code).
     private var condition: WeatherCondition {
         #if DEBUG
-        if let code = UserDefaults.standard.object(forKey: "debug_sky_code") as? Int {
+        // (Read as a number however it was written: a launch argument arrives as text.)
+        if UserDefaults.standard.object(forKey: "debug_sky_code") != nil {
+            let code = UserDefaults.standard.integer(forKey: "debug_sky_code")
             return WeatherCondition(code: code, isDay: given.isDay)
         }
         #endif
@@ -300,12 +302,12 @@ struct SkyBackground: View {
             // sky turning into another (the first seconds after launch count). A calm
             // sky only drifts, so it rests at thirty.
             let quick = turning || scene?.hasFall == true || (scene?.storm ?? 0) > 0
-            TimelineView(.animation(minimumInterval: quick ? nil : 1.0 / 30.0, paused: still)) { context in
+            FrameTimeline(fast: quick, paused: still) { date in
                 let frame = SkyStage.shared.frame(look: look, scene: scene, hold: hold,
-                                                  at: context.date, still: still)
+                                                  at: date, still: still)
                 sky(frame.look) {
                     if frame.scene != nil {
-                        SkyWeatherLayer(frame: frame, date: context.date, still: still)
+                        SkyWeatherLayer(frame: frame, date: date, still: still)
                             .ignoresSafeArea()
                     }
                 }
