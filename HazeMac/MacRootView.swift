@@ -173,15 +173,15 @@ struct MacRootView: View {
                 // The nearest rain, hail and snow fall in front of the window
                 // and land on its glass, as they do on the phone's page.
                 if let skyScene {
-                    PrecipitationOverlay(scene: skyScene)
+                    PrecipitationOverlay(scene: skyScene, drawsFront: true)
                         .ignoresSafeArea()
-                    PrecipitationFrontOverlay()
                 }
 
             } else {
                 intro
             }
         }
+        .pausesWeatherWhenHidden()
         #if os(macOS)
         .background(WindowChrome())
         #endif

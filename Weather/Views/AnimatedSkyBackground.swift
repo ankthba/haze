@@ -286,6 +286,8 @@ struct SkyBackground: View {
         SunEstimate(now: now, sunrise: sunrise, sunset: sunset, isDay: condition.isDay)
     }
 
+    @Environment(\.weatherPaused) private var weatherPaused
+
     /// The sky is on its way to a new reading.
     @State private var turning = false
 
@@ -302,7 +304,7 @@ struct SkyBackground: View {
             // sky turning into another (the first seconds after launch count). A calm
             // sky only drifts, so it rests at thirty.
             let quick = turning || scene?.hasFall == true || (scene?.storm ?? 0) > 0
-            FrameTimeline(fast: quick, paused: still) { date in
+            FrameTimeline(fast: quick, paused: still || weatherPaused) { date in
                 let frame = SkyStage.shared.frame(look: look, scene: scene, hold: hold,
                                                   at: date, still: still)
                 sky(frame.look) {

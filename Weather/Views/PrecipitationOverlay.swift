@@ -76,6 +76,7 @@ struct PrecipitationOverlay: View {
     var sim = PrecipSim.shared
     var colliders = PrecipColliders.shared
     var drawsFront = false
+    @Environment(\.weatherPaused) private var weatherPaused
     /// Stays on a moment after the fall stops, so the last of it fades out
     /// instead of vanishing.
     @State private var lingering = false
@@ -101,7 +102,7 @@ struct PrecipitationOverlay: View {
             GeometryReader { geo in
                 let origin = geo.frame(in: .global).origin
                 // Fog alone only drifts: it has no need of every frame.
-                FrameTimeline(fast: scene.hasFall || lingering) { date in
+                FrameTimeline(fast: scene.hasFall || lingering, paused: weatherPaused) { date in
                     let surfaces = self.colliders.rects
                     let ids = Array(surfaces.keys)
                     let colliders = ids.map { surfaces[$0]!.offsetBy(dx: -origin.x, dy: -origin.y) }

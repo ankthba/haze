@@ -72,9 +72,90 @@ struct FrameTimeline<Content: View>: View {
     }
     #else
     var body: some View {
-        TimelineView(.animation(minimumInterval: fast ? nil : 1.0 / 30.0, paused: paused)) { context in
+        // Sixty is plenty on a Mac, where a frame redraws a whole window
+        // and the fans answer for every one of them.
+        TimelineView(.animation(minimumInterval: fast ? 1.0 / 60.0 : 1.0 / 30.0, paused: paused)) { context in
             content(context.date)
         }
     }
     #endif
+}
+
+private struct WeatherPausedKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Nobody can see this sky just now (its window is covered, minimised or
+    /// closed): the weather holds still and costs nothing until it shows.
+    var weatherPaused: Bool {
+        get { self[WeatherPausedKey.self] }
+        set { self[WeatherPausedKey.self] = newValue }
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+/// Reports whether the window this sits in can be seen at all.
+private struct WindowSight: NSViewRepresentable {
+    @Binding var visible: Bool
+
+    final class Probe: NSView {
+        var report: (Bool) -> Void = { _ in }
+        private var watching: NSObjectProtocol?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let watching { NotificationCenter.default.removeObserver(watching) }
+            watching = nil
+            guard let window else { report(false); return }
+            watching = NotificationCenter.default.addObserver(
+                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.tell() }
+            tell()
+        }
+
+        private func tell() {
+            report(window?.occlusionState.contains(.visible) ?? false)
+        }
+
+        deinit {
+            if let watching { NotificationCenter.default.removeObserver(watching) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.report = { seen in
+            DispatchQueue.main.async { if visible != seen { visible = seen } }
+        }
+        return probe
+    }
+
+    func updateNSView(_ view: Probe, context: Context) {}
+}
+
+private struct PausesWeatherWhenHidden: ViewModifier {
+    @State private var visible = true
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.weatherPaused, !visible)
+            .background(WindowSight(visible: $visible).frame(width: 0, height: 0))
+    }
+}
+#endif
+
+extension View {
+    /// On the Mac, stops the sky and the precipitation in this window while
+    /// the window cannot be seen. Nothing elsewhere: an iPhone app off screen
+    /// is not running.
+    @ViewBuilder func pausesWeatherWhenHidden() -> some View {
+        #if os(macOS)
+        modifier(PausesWeatherWhenHidden())
+        #else
+        self
+        #endif
+    }
 }

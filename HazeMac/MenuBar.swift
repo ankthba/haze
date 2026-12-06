@@ -60,6 +60,7 @@ struct MenuBarPanel: View {
             panel(now: context.date)
         }
         .frame(width: 340)
+        .pausesWeatherWhenHidden()
         .colorScheme(.dark)
         .onAppear(perform: refreshIfStale)
     }
@@ -95,18 +96,7 @@ struct MenuBarPanel: View {
                               sunrise: bundle.today?.sunrise,
                               sunset: bundle.today?.sunset)
                 if let scene = skyScene(bundle, now: now) {
-                    // The rendered sky, standing on its own here: the window's
-                    // is carried by SkyStage, and two views driving that one
-                    // stage would pull it back and forth.
-                    let still = SkyWeatherLayer.isStill
-                    FrameTimeline(fast: scene.hasFall || scene.storm > 0, paused: still) { date in
-                        let t = date.timeIntervalSince(SkyWeatherLayer.epoch) + 40
-                        SkyWeatherLayer(frame: SkyStage.Frame(scene: scene,
-                                                              travelX: scene.driftX * t,
-                                                              travelY: scene.driftY * t,
-                                                              push: scene.slant * t),
-                                        date: date, still: still)
-                    }
+                    PanelSky(scene: scene)
                     // Type keeps its contrast over a bright cloud.
                     LinearGradient(colors: [.black.opacity(0.10), .black.opacity(0.26)],
                                    startPoint: .top, endPoint: .bottom)
@@ -285,5 +275,25 @@ struct MenuBarPanel: View {
         .buttonStyle(.plain)
         .help(name)
         .accessibilityLabel(name)
+    }
+}
+
+/// The rendered sky behind the panel, standing on its own: the window's is
+/// carried by SkyStage, and two views driving that one stage would pull it
+/// back and forth. Still while the panel is shut.
+private struct PanelSky: View {
+    let scene: SkyScene
+    @Environment(\.weatherPaused) private var weatherPaused
+
+    var body: some View {
+        let still = SkyWeatherLayer.isStill
+        FrameTimeline(fast: scene.hasFall || scene.storm > 0, paused: still || weatherPaused) { date in
+            let t = date.timeIntervalSince(SkyWeatherLayer.epoch) + 40
+            SkyWeatherLayer(frame: SkyStage.Frame(scene: scene,
+                                                  travelX: scene.driftX * t,
+                                                  travelY: scene.driftY * t,
+                                                  push: scene.slant * t),
+                            date: date, still: still)
+        }
     }
 }
