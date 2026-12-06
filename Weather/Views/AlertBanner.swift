@@ -76,15 +76,25 @@ struct AlertDetailView: View {
     var onClose: (() -> Void)? = nil
     /// The place's clock, for when each advisory runs out.
     var timezone: TimeZone = .current
+    /// The place the advisories are for: its sky stands behind the sheet.
+    var sky: WeatherBundle? = nil
     @Environment(\.dismiss) private var dismiss
     /// On the iPhone Duo the close button stands in the rail.
     @Environment(\.controlRailEdge) private var railEdge
 
     var body: some View {
         ZStack {
-            LinearGradient(colors: [Color(hex: 0x2A2030), Color(hex: 0x0B1020)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
+            // The same sky as the page it came from, as Settings has.
+            if let sky {
+                SkyBackground(condition: sky.current.condition,
+                              now: Date(),
+                              sunrise: sky.today?.sunrise,
+                              sunset: sky.today?.sunset)
+            } else {
+                LinearGradient(colors: [Color(hex: 0x2A2030), Color(hex: 0x0B1020)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -206,9 +216,7 @@ struct AlertDetailView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
-            .strokeBorder(.white.opacity(0.10), lineWidth: 0.6))
+        .hazeGlass(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 

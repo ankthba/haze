@@ -294,7 +294,8 @@ struct ContentView: View {
             get: { windows.showAlerts },
             set: { if $0 || !isLeavingForWideLayout { windows.showAlerts = $0 } })) {
             AlertDetailView(alerts: viewModel.bundle?.alerts ?? [],
-                            timezone: viewModel.bundle?.timezone ?? .current)
+                            timezone: viewModel.bundle?.timezone ?? .current,
+                            sky: viewModel.bundle)
                 .railSheetRoot()
         }
         .sheet(isPresented: $showSearch) {

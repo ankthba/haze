@@ -291,7 +291,7 @@ struct WeatherScreen: View {
                 .railSheetRoot()
         }
         .sheet(isPresented: $showAlerts) {
-            AlertDetailView(alerts: activeAlerts, timezone: bundle.timezone)
+            AlertDetailView(alerts: activeAlerts, timezone: bundle.timezone, sky: bundle)
                 .railSheetRoot()
         }
     }
