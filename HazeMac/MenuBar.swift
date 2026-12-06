@@ -48,6 +48,10 @@ struct MenuBarPanel: View {
     let viewModel: WeatherViewModel
 
     @Environment(\.openWindow) private var openWindow
+    /// The panel's own fall: its rain and snow land on its own glass, apart
+    /// from the window's.
+    @State private var sim = PrecipSim()
+    @State private var colliders = PrecipColliders()
 
     var body: some View {
         // Redrawn each minute, so a panel left open (or a page that has aged
@@ -108,6 +112,11 @@ struct MenuBarPanel: View {
                                    startPoint: .top, endPoint: .bottom)
                 }
                 content(bundle, current: current)
+                    .environment(\.catchesRain, true)
+                    .environment(\.precipColliders, colliders)
+                if let scene = skyScene(bundle, now: now) {
+                    PrecipitationOverlay(scene: scene, sim: sim, colliders: colliders, drawsFront: true)
+                }
             } else {
                 LinearGradient(colors: [Color(hex: 0x3D86E6), Color(hex: 0xBCD7F1)],
                                startPoint: .top, endPoint: .bottom)

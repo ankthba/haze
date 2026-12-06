@@ -26,7 +26,18 @@ private struct CatchesRainKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+private struct PrecipCollidersKey: EnvironmentKey {
+    static let defaultValue = PrecipColliders.shared
+}
+
 extension EnvironmentValues {
+    /// Which weather the glass here stands in: the page's, unless a window
+    /// of its own (the Mac's menu bar panel) keeps a separate fall.
+    var precipColliders: PrecipColliders {
+        get { self[PrecipCollidersKey.self] }
+        set { self[PrecipCollidersKey.self] = newValue }
+    }
+
     /// Whether glass in this part of the tree is out in the weather: on the
     /// page and its rail, so rain lands on it. Off everywhere else, so a
     /// sheet or a folded-away panel never stops drops in mid-air.
@@ -40,14 +51,15 @@ extension EnvironmentValues {
 /// the surrounding tree says its glass is out in the weather.
 private struct RainCollider: ViewModifier {
     @Environment(\.catchesRain) private var catchesRain
+    @Environment(\.precipColliders) private var registry
     @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                if catchesRain { PrecipColliders.shared.rects[id] = frame }
+                if catchesRain { registry.rects[id] = frame }
             }
-            .onDisappear { PrecipColliders.shared.rects[id] = nil }
+            .onDisappear { registry.rects[id] = nil }
     }
 }
 
@@ -57,7 +69,13 @@ extension View {
 
 struct PrecipitationOverlay: View {
     let scene: SkyScene
-    private let sim = PrecipSim.shared
+    /// The fall this layer runs and the glass it lands on: the app's one
+    /// main page by default. A window with a fall of its own passes its own
+    /// pair and has the loose snow drawn here too (`drawsFront`), having no
+    /// separate front layer.
+    var sim = PrecipSim.shared
+    var colliders = PrecipColliders.shared
+    var drawsFront = false
     /// Stays on a moment after the fall stops, so the last of it fades out
     /// instead of vanishing.
     @State private var lingering = false
@@ -67,12 +85,12 @@ struct PrecipitationOverlay: View {
             .task(id: scene.hasNear) {
                 if scene.hasNear {
                     lingering = true
-                    PrecipFront.shared.active = true
+                    if !drawsFront { PrecipFront.shared.active = true }
                 } else {
                     try? await Task.sleep(for: .seconds(1.2))
                     if Task.isCancelled { return }
                     lingering = false
-                    PrecipFront.shared.active = false
+                    if !drawsFront { PrecipFront.shared.active = false }
                 }
             }
     }
@@ -84,13 +102,17 @@ struct PrecipitationOverlay: View {
                 let origin = geo.frame(in: .global).origin
                 // Fog alone only drifts: it has no need of every frame.
                 FrameTimeline(fast: scene.hasFall || lingering) { date in
-                    let surfaces = PrecipColliders.shared.rects
+                    let surfaces = self.colliders.rects
                     let ids = Array(surfaces.keys)
                     let colliders = ids.map { surfaces[$0]!.offsetBy(dx: -origin.x, dy: -origin.y) }
                     Canvas { context, size in
                         sim.origin = origin
                         sim.step(to: date, size: size, scene: scene, ids: ids, colliders: colliders)
                         sim.draw(in: &context)
+                        if drawsFront {
+                            var front = context
+                            sim.drawFront(in: &front, shift: .zero)
+                        }
                     }
                 }
             }
