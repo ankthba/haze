@@ -252,9 +252,13 @@ struct SkyBackground: View {
     /// Nothing to show just now (the next place is still loading): the main
     /// sky stays as it was.
     let hold: Bool
+    /// The sky as it is, without the scrim that deepens it for white type to
+    /// be read over: for the icons, which carry one word and no small print.
+    let bare: Bool
 
     init(condition: WeatherCondition, now: Date, sunrise: Date?, sunset: Date?,
-         scene: SkyScene? = nil, live: Bool = false, hold: Bool = false) {
+         scene: SkyScene? = nil, live: Bool = false, hold: Bool = false, bare: Bool = false) {
+        self.bare = bare
         self.live = live
         self.hold = hold
         self.given = condition
@@ -386,12 +390,14 @@ struct SkyBackground: View {
             // palest, and a flat scrim left the caption text down there under
             // 2:1 contrast in daylight. The extra depth eases in below the
             // fold, so the upper sky keeps its airiness.
-            LinearGradient(
-                stops: scrimStops(base: UIPrefs.shared.increaseContrast ? 0.38 : 0.22,
-                                  bottom: UIPrefs.shared.increaseContrast ? 0.55 : 0.40),
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea()
+            if !bare {
+                LinearGradient(
+                    stops: scrimStops(base: UIPrefs.shared.increaseContrast ? 0.38 : 0.22,
+                                      bottom: UIPrefs.shared.increaseContrast ? 0.55 : 0.40),
+                    startPoint: .top, endPoint: .bottom
+                )
+                .ignoresSafeArea()
+            }
         }
     }
 

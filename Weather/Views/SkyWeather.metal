@@ -317,3 +317,21 @@ static float snowSheet(float2 pos, float2 wander, float t, float z, float amount
 
     return half4(half3(rgb), half(alpha));
 }
+
+/// For the icons: bends a layer's level floor up into the rounded corners of
+/// the square it sits in, so snow lying on that floor lies along the icon's
+/// own foot, thinning to nothing as the edge turns upright.
+[[ stitchable ]] float2 iconBowl(float2 position, float4 bounds, float radius, float floorY) {
+    float inset = min(position.x, bounds.z - position.x);
+    if (inset >= radius) { return position; }
+    float dx = radius - inset;
+    float lift = radius - sqrt(max(radius * radius - dx * dx, 0.0));
+    // How much of its depth the snow keeps here: all of it on the flat,
+    // none where the wall stands up.
+    float hold = smoothstep(0.0, 0.55, inset / radius);
+    float above = (floorY - lift) - position.y;          // height over the bent floor
+    if (above < 0.0) { return float2(position.x, floorY + 2.0); }   // under the floor: more snow
+    // Only the foot of the square bends; what is higher up is left alone.
+    float low = smoothstep(floorY - radius * 1.7, floorY - radius * 1.05, position.y);
+    return float2(position.x, mix(position.y, floorY - above / max(hold, 0.02), low));
+}

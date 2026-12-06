@@ -241,8 +241,13 @@ nonisolated final class PrecipSim {
     /// How deep a surface can hold snow: a wide card carries a real drift,
     /// a round button only a cap.
     private func capacity(of rect: CGRect) -> CGFloat {
-        min(Self.deepest, max(5, rect.width * 0.045))
+        min(Self.deepest, max(5, rect.width * 0.045)) * heap
     }
+
+    /// How much deeper than life the snow lies. One everywhere in the app;
+    /// the icons heap it on their letters, which are too small to carry a
+    /// drift anyone could see.
+    var heap: CGFloat = 1
 
     private func rnd(_ range: ClosedRange<CGFloat>) -> CGFloat { .random(in: range) }
 
@@ -389,7 +394,7 @@ nonisolated final class PrecipSim {
             }
             if snow > 0 {
                 for i in pile.indices {
-                    pile[i] += snow * 0.11 * Self.hurry * dt * rnd(0...2) * max(0, 1 - pile[i] / capacity(of: rect))
+                    pile[i] += snow * 0.11 * heap * Self.hurry * dt * rnd(0...2) * max(0, 1 - pile[i] / capacity(of: rect))
                 }
             } else {
                 let melt = (1.1 + 5 * rain) * dt
@@ -397,7 +402,7 @@ nonisolated final class PrecipSim {
                 if pile.allSatisfy({ $0 == 0 }) { piles[id] = nil; continue }
             }
             // Snow stands only so steep; past that it slides to the lower side.
-            let steepest: CGFloat = 2.4
+            let steepest: CGFloat = 2.4 * heap
             for i in 0..<(pile.count - 1) {
                 let d = pile[i] - pile[i + 1]
                 if abs(d) > steepest {
@@ -810,7 +815,7 @@ nonisolated final class PrecipSim {
                 let along = CGFloat(i) * Self.bin
                 // Each end runs out to nothing, the way a drift feathers.
                 let fromEnd = CGFloat(min(i - firstLying, lastLying - i)) * Self.bin
-                let feather = min(1, fromEnd / 14) * (2 - min(1, fromEnd / 14))
+                let feather = min(1, fromEnd * heap / 14) * (2 - min(1, fromEnd * heap / 14))
                 let x = min(rect.minX + along, rect.maxX)
                 guard let edge = top(of: rect, at: x) else { continue }
                 // Snow lies in mounds and hollows, never level: long swells,

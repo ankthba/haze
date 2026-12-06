@@ -22,7 +22,15 @@ struct WeatherApp: App {
 
     var body: some Scene {
         WindowGroup {
+            #if DEBUG && os(iOS)
+            if let icon = IconStage.name {
+                IconStage(name: icon)
+            } else {
+                AppRoot(viewModel: viewModel, windows: windows)
+            }
+            #else
             AppRoot(viewModel: viewModel, windows: windows)
+            #endif
         }
         // The iPad's menu bar and keyboard shortcuts: the Mac's own commands,
         // since the full-width iPad is the Mac's window.

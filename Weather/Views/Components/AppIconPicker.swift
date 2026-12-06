@@ -3,7 +3,7 @@
 //  Weather
 //
 //  Alternate home-screen icons: the wordmark under each of the app's own sky
-//  palettes. A Settings row of four swatches, current one ringed.
+//  palettes. A Settings row of five swatches, current one ringed.
 //
 
 #if os(iOS)
@@ -12,26 +12,28 @@ import SwiftUI
 import UIKit
 
 enum AppIconOption: String, CaseIterable, Identifiable {
-    case day, dusk, night, dawn
+    case day, dusk, dawn, night, snow
 
     var id: String { rawValue }
 
-    /// nil = the primary icon; anything else is an alternate asset name.
+    /// nil = the primary icon (the day sky); anything else is an alternate asset name.
     var assetName: String? {
         switch self {
         case .day:   nil
         case .dusk:  "AppIconDusk"
-        case .night: "AppIconNight"
         case .dawn:  "AppIconDawn"
+        case .night: "AppIconNight"
+        case .snow:  "AppIconSnow"
         }
     }
 
     var label: String {
         switch self {
+        case .dusk: "Sunset"
         case .day: "Day"
-        case .dusk: "Dusk"
-        case .night: "Night"
         case .dawn: "Dawn"
+        case .night: "Night"
+        case .snow: "Snow"
         }
     }
 
@@ -44,6 +46,7 @@ enum AppIconOption: String, CaseIterable, Identifiable {
         case .dusk:  hexes = SkyPalette.clearPalette(.dusk)
         case .night: hexes = SkyPalette.clearPalette(.night)
         case .dawn:  hexes = SkyPalette.clearPalette(.dawn)
+        case .snow:  hexes = [0x9FB0C6, 0xBCC9D9, 0xDCE4EE]
         }
         return hexes.map { Color(hex: $0) }
     }
@@ -60,7 +63,7 @@ struct AppIconPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 ForEach(AppIconOption.allCases) { option in
                     Button {
                         Haptics.tap()
@@ -72,7 +75,7 @@ struct AppIconPicker: View {
                             .frame(height: 54)
                             .overlay(
                                 Text("haze")
-                                    .font(.serif(size: 17, weight: .medium))
+                                    .font(.custom("InstrumentSerif-Regular", fixedSize: 19))
                                     .foregroundStyle(.white)
                             )
                             .overlay(
