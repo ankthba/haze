@@ -61,6 +61,24 @@ private struct AppRoot: View {
             }
         }
         .modifier(RailSidebarDefault(windows: windows))
+        #if DEBUG
+        // Demo reel (`-hazeTour`): fetch every saved place once so each is
+        // cached, pause, then walk through them in order for a recording.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-hazeTour") else { return }
+            try? await Task.sleep(for: .seconds(3))
+            let places = viewModel.savedPlaces
+            for place in places.reversed() {
+                await viewModel.select(place)
+                try? await Task.sleep(for: .seconds(1.2))
+            }
+            try? await Task.sleep(for: .seconds(8))
+            for place in places.dropFirst() {
+                await viewModel.select(place)
+                try? await Task.sleep(for: .seconds(3.9))
+            }
+        }
+        #endif
         .onChange(of: usesWideLayout, initial: true) { _, wide in windows.isWide = wide }
         .readsControlRailEdge()
         // Every page is white type on a sky, and every sheet already draws

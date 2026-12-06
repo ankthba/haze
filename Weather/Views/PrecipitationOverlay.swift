@@ -56,9 +56,24 @@ extension View {
 struct PrecipitationOverlay: View {
     let scene: SkyScene
     @State private var sim = PrecipSim()
+    /// Stays on a moment after the fall stops, so the last of it fades out
+    /// instead of vanishing.
+    @State private var lingering = false
 
     var body: some View {
-        if scene.hasFall && !SkyWeatherLayer.isStill {
+        content
+            .task(id: scene.hasFall) {
+                if scene.hasFall {
+                    lingering = true
+                } else {
+                    try? await Task.sleep(for: .seconds(1.2))
+                    if !Task.isCancelled { lingering = false }
+                }
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if (scene.hasFall || lingering) && !SkyWeatherLayer.isStill {
             // (The shader draws the many far drops; these are the few near ones.)
             GeometryReader { geo in
                 let origin = geo.frame(in: .global).origin
@@ -96,6 +111,9 @@ nonisolated final class PrecipSim {
     private var last: Date?
     private var clock: CGFloat = 0
     private var size: CGSize = .zero
+    /// How far the fall has come on: it arrives and leaves over a second or
+    /// so, never all at once.
+    private var onset: CGFloat = 0
 
     private func rnd(_ range: ClosedRange<CGFloat>) -> CGFloat { .random(in: range) }
 
@@ -180,6 +198,7 @@ nonisolated final class PrecipSim {
         size = newSize
         clock += dt
         guard size.width > 0, size.height > 0 else { return }
+        onset = scene.hasFall ? min(1, onset + dt / 1.3) : max(0, onset - dt / 0.9)
         let area = size.width * size.height / (400 * 800)
         let slant = CGFloat(scene.slant)
 
@@ -286,6 +305,7 @@ nonisolated final class PrecipSim {
     // MARK: Drawing
 
     func draw(in context: inout GraphicsContext) {
+        context.opacity = Double(onset * onset * (3 - 2 * onset))
         for d in drops {
             let tail = CGPoint(x: d.x - d.vx / d.vy * d.length, y: d.y - d.length)
             let head = CGPoint(x: d.x, y: d.y)

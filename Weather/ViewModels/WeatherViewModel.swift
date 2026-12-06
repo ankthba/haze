@@ -112,7 +112,16 @@ final class WeatherViewModel {
 
     private(set) var phase: Phase = .idle
     private(set) var bundle: WeatherBundle? {
-        didSet { refreshDerived() }
+        didSet {
+            #if DEBUG
+            // The demo reel's staged storm (see DemoStage).
+            if let bundle, let staged = DemoStage.staged(bundle) {
+                self.bundle = staged
+                return
+            }
+            #endif
+            refreshDerived()
+        }
     }
 
     // Derived once per reading rather than inside a view body. These walk the

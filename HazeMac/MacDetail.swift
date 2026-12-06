@@ -229,7 +229,8 @@ struct MacWeatherPage: View {
             CurrentConditionsView(bundle: bundle,
                                   unit: viewModel.temperatureUnit,
                                   nowcastLine: nowcast?.sentence(timezone: bundle.timezone,
-                                                                 voice: viewModel.voice))
+                                                                 voice: viewModel.voice,
+                                                                 snow: bundle.current.condition.isSnowy))
             if viewModel.showDailyBrief {
                 DailyBriefCard(text: viewModel.briefText)
             }
@@ -262,7 +263,8 @@ struct MacWeatherPage: View {
                     CurrentConditionsView(bundle: bundle,
                                           unit: viewModel.temperatureUnit,
                                           nowcastLine: nowcast?.sentence(timezone: bundle.timezone,
-                                                                         voice: viewModel.voice))
+                                                                         voice: viewModel.voice,
+                                                                         snow: bundle.current.condition.isSnowy))
                     if viewModel.showDailyBrief {
                         DailyBriefCard(text: viewModel.briefText)
                     }

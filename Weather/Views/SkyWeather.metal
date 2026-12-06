@@ -267,8 +267,10 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
         float murk = rain * rain * 0.10 * smoothstep(0.0, 0.8, uv.y)
                    + rain * 0.16 * smoothstep(0.72, 1.0, uv.y)
                      * (0.5 + valueNoise(float2(position.x * 0.012 + t * 0.3, t * 0.2)));
+        // It comes on and goes off through thin air, not at a threshold.
+        float onset = smoothstep(0.0, 0.12, rain);
         over(rgb, alpha, fallColor * 0.8, saturate(murk));
-        over(rgb, alpha, fallColor, fall);
+        over(rgb, alpha, fallColor, fall * onset);
     } else if (snow > 0.001) {
         float amount = mix(0.25, 0.92, snow);
         float fall = snowSheet(position, time, 0.00, amount, slant.y, 1.0)
@@ -279,7 +281,7 @@ static float snowSheet(float2 pos, float t, float z, float amount, float slant, 
                    + snowSheet(position, time, 1.00, amount * 0.35, slant.y, 6.0);
         // Falling snow whitens the distance.
         over(rgb, alpha, float3(1.0), snow * 0.10 * smoothstep(0.1, 1.0, uv.y));
-        over(rgb, alpha, float3(1.0), saturate(fall));
+        over(rgb, alpha, float3(1.0), saturate(fall) * smoothstep(0.0, 0.12, snow));
     }
 
     return half4(half3(rgb), half(alpha));

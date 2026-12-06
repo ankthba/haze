@@ -25,25 +25,27 @@ struct RainNowcast {
     }
     let phase: Phase
 
-    /// The under-hero sentence. Uses the location's clock.
-    func sentence(timezone: TimeZone, voice: Voice = .editorial) -> String {
+    /// The under-hero sentence. Uses the location's clock. `snow` when what
+    /// is falling, or about to, is snow: the nowcast only knows an amount.
+    func sentence(timezone: TimeZone, voice: Voice = .editorial, snow: Bool = false) -> String {
+        let what = snow ? "Snow" : "Rain"
         switch phase {
         case .starting(let start):
             let at = Fmt.time(start, timezone: timezone)
-            return voice.pick("Rain starting around \(at)",
-                              whimsy: "Rain turning up around \(at)")
+            return voice.pick("\(what) starting around \(at)",
+                              whimsy: "\(what) turning up around \(at)")
         case .startingAndEnding(let start, let end):
             let from = Fmt.time(start, timezone: timezone)
             let to = Fmt.time(end, timezone: timezone)
-            return voice.pick("Rain from about \(from) to \(to)",
-                              whimsy: "Rain dropping by from about \(from) to \(to)")
+            return voice.pick("\(what) from about \(from) to \(to)",
+                              whimsy: "\(what) dropping by from about \(from) to \(to)")
         case .easing(let end):
             let at = Fmt.time(end, timezone: timezone)
-            return voice.pick("Rain easing around \(at)",
-                              whimsy: "Rain letting up around \(at)")
+            return voice.pick("\(what) easing around \(at)",
+                              whimsy: "\(what) letting up around \(at)")
         case .persisting:
-            return voice.pick("Rain continuing for the next few hours",
-                              whimsy: "Rain settling in for a few hours")
+            return voice.pick("\(what) continuing for the next few hours",
+                              whimsy: "\(what) settling in for a few hours")
         }
     }
 
@@ -222,8 +224,11 @@ enum DailyBrief {
                 return voice.pick("\(opening), easing around \(at).",
                                   whimsy: "\(opening), letting up around \(at).")
             case .persisting:
-                return voice.pick("\(opening), and it stays wet through the next few hours.",
-                                  whimsy: "\(opening), and the rain is in no hurry to leave.")
+                return condition.isSnowy
+                    ? voice.pick("\(opening), and it keeps snowing through the next few hours.",
+                                 whimsy: "\(opening), and the snow is in no hurry to leave.")
+                    : voice.pick("\(opening), and it stays wet through the next few hours.",
+                                 whimsy: "\(opening), and the rain is in no hurry to leave.")
             }
         }
 
@@ -239,8 +244,11 @@ enum DailyBrief {
                 return voice.pick("\(opening), easing by \(by).",
                                   whimsy: "\(opening), letting up by \(by).")
             }
-            return voice.pick("\(opening), and it stays wet through the rest of the day.",
-                              whimsy: "\(opening), and it's settled in for the day.")
+            return condition.isSnowy
+                ? voice.pick("\(opening), and it keeps on through the rest of the day.",
+                             whimsy: "\(opening), and it's settled in for the day.")
+                : voice.pick("\(opening), and it stays wet through the rest of the day.",
+                             whimsy: "\(opening), and it's settled in for the day.")
         }
         if let firstRain = todays.first(where: { $0.precipitationProbability >= 55 }) {
             let near = Fmt.hour(firstRain.date, timezone: timezone)

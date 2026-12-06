@@ -73,6 +73,10 @@ enum RainActivityManager {
 
     static func sync(nowcast: RainNowcast?, bundle: WeatherBundle, usesInches: Bool) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+        #if DEBUG
+        // The demo reel keeps the Dynamic Island clear.
+        if DemoStage.isOn { return }
+        #endif
         let placeID = bundle.place.id
         adoptSurvivor(for: placeID)
 
