@@ -4,8 +4,10 @@
 //
 //  The nearest precipitation, drawn over the page: the drops close enough to
 //  land on things. Rain breaks into a small splash on the top edge of any
-//  glass surface it meets, hail bounces off it, and snow settles there for a
-//  moment before it melts. The far sheets behind the page are the shader's
+//  glass surface it meets, hail bounces off it, and snow lies there: it
+//  builds into a drift along the edge, deeper where more has landed, slumps
+//  under its own weight and melts away once the snow stops. The far sheets
+//  behind the page are the shader's
 //  (SkyWeather.metal); this is only the few dozen particles in front.
 //
 
@@ -55,7 +57,7 @@ extension View {
 
 struct PrecipitationOverlay: View {
     let scene: SkyScene
-    @State private var sim = PrecipSim()
+    private let sim = PrecipSim.shared
     /// Stays on a moment after the fall stops, so the last of it fades out
     /// instead of vanishing.
     @State private var lingering = false
@@ -65,9 +67,12 @@ struct PrecipitationOverlay: View {
             .task(id: scene.hasFall) {
                 if scene.hasFall {
                     lingering = true
+                    PrecipFront.shared.active = true
                 } else {
                     try? await Task.sleep(for: .seconds(1.2))
-                    if !Task.isCancelled { lingering = false }
+                    if Task.isCancelled { return }
+                    lingering = false
+                    PrecipFront.shared.active = false
                 }
             }
     }
@@ -78,11 +83,12 @@ struct PrecipitationOverlay: View {
             GeometryReader { geo in
                 let origin = geo.frame(in: .global).origin
                 TimelineView(.animation) { timeline in
-                    let colliders = PrecipColliders.shared.rects.values.map {
-                        $0.offsetBy(dx: -origin.x, dy: -origin.y)
-                    }
+                    let surfaces = PrecipColliders.shared.rects
+                    let ids = Array(surfaces.keys)
+                    let colliders = ids.map { surfaces[$0]!.offsetBy(dx: -origin.x, dy: -origin.y) }
                     Canvas { context, size in
-                        sim.step(to: timeline.date, size: size, scene: scene, colliders: colliders)
+                        sim.origin = origin
+                        sim.step(to: timeline.date, size: size, scene: scene, ids: ids, colliders: colliders)
                         sim.draw(in: &context)
                     }
                 }
@@ -94,26 +100,117 @@ struct PrecipitationOverlay: View {
     }
 }
 
+/// Whether the front layer has anything to draw. The one thing here that is
+/// observed: it changes when the weather does, not every frame.
+@Observable final class PrecipFront {
+    static let shared = PrecipFront()
+    var active = false
+}
+
+/// The layer above everything, bars and buttons included: snow that has
+/// broken off a drift falls in front of whatever is below it. Mounted once,
+/// over the whole screen; it only draws what PrecipitationOverlay stepped.
+struct PrecipitationFrontOverlay: View {
+    var body: some View {
+        if PrecipFront.shared.active && !SkyWeatherLayer.isStill {
+            GeometryReader { geo in
+                let origin = geo.frame(in: .global).origin
+                TimelineView(.animation) { timeline in
+                    Canvas { context, _ in
+                        _ = timeline.date
+                        let sim = PrecipSim.shared
+                        sim.drawFront(in: &context,
+                                      shift: CGPoint(x: sim.origin.x - origin.x, y: sim.origin.y - origin.y))
+                    }
+                }
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 /// The particles. A reference type the Canvas steps and draws each frame, so
 /// no SwiftUI state changes sixty times a second.
 nonisolated final class PrecipSim {
+    /// One for the app: the page's layer steps it, the front layer draws
+    /// from it.
+    static let shared = PrecipSim()
+
     private struct Drop { var x, y, vx, vy, length, alpha, width: CGFloat }
     private struct Spray { var x, y, vx, vy, age, life, radius: CGFloat }
     private struct Crown { var x, y, age: CGFloat }
-    private struct Flake { var x, y, vy, radius, phase, alpha: CGFloat; var settled: CGFloat = -1 }
+    private struct Flake { var x, y, vy, radius, phase, alpha: CGFloat }
     private struct Pellet { var x, y, vx, vy, radius: CGFloat; var bounces = 0 }
+    /// A piece of a drift that has let go: a slab the width of the stretch
+    /// it came from, waiting its turn as the crack runs along, then falling.
+    private struct Chunk { var x, y, vx, vy, w, h, angle, spin, wait, seed: CGFloat; var origin: UUID }
+    /// Loose snow in the air: what a falling slab sheds and what it throws
+    /// up where it lands.
+    private struct Powder { var x, y, vx, vy, radius, age, life: CGFloat }
+    /// Rainwater gathering under a surface's lower edge until it is heavy
+    /// enough to let go.
+    private struct Bead { var id: UUID; var dx, size, grown, pace: CGFloat }
+    /// The drop a bead becomes.
+    private struct Drip { var x, y, vy, size: CGFloat; var origin: UUID }
+    /// A hailstone come to rest on a surface, for the moment before it melts.
+    private struct Rest { var id: UUID; var dx, radius, age, life: CGFloat }
 
     private var drops: [Drop] = []
     private var sprays: [Spray] = []
     private var crowns: [Crown] = []
     private var flakes: [Flake] = []
     private var pellets: [Pellet] = []
+    private var chunks: [Chunk] = []
+    private var powder: [Powder] = []
+    private var beads: [Bead] = []
+    private var drips: [Drip] = []
+    private var rests: [Rest] = []
+    /// How wet each surface is: what its drips are fed from.
+    private var wet: [UUID: CGFloat] = [:]
+    /// Drifts a falling slab has just hit hard enough to shake loose.
+    private var shaken: [(id: UUID, x: CGFloat)] = []
+    /// Where this layer's canvas stands on the screen, for the front layer.
+    var origin: CGPoint = .zero
     private var last: Date?
     private var clock: CGFloat = 0
     private var size: CGSize = .zero
     /// How far the fall has come on: it arrives and leaves over a second or
     /// so, never all at once.
     private var onset: CGFloat = 0
+
+    /// Snow lying along a surface's top edge: its depth every few points
+    /// across. Kept by the surface's own identity, so a card that scrolls
+    /// takes its drift with it.
+    private var piles: [UUID: [CGFloat]] = [:]
+    private var ids: [UUID] = []
+    private var rects: [CGRect] = []
+    private static let bin: CGFloat = 3
+    private static let deepest: CGFloat = 13
+    #if DEBUG
+    /// `-hazeSlide`: snow builds and slides many times faster, for checking.
+    private static let hurry: CGFloat = ProcessInfo.processInfo.arguments.contains("-hazeSlide") ? 6 : 1
+    #else
+    private static let hurry: CGFloat = 1
+    #endif
+
+    /// Lumps along a drift: the same ones every frame for the same surface.
+    private func lump(_ x: CGFloat, _ seed: CGFloat) -> CGFloat {
+        func hash(_ i: CGFloat) -> CGFloat {
+            let v = sin(i * 127.1 + seed * 311.7) * 43758.5453
+            return v - v.rounded(.down)
+        }
+        let i = x.rounded(.down), f = x - i
+        let t = f * f * (3 - 2 * f)
+        return hash(i) * (1 - t) + hash(i + 1) * t
+    }
+
+    /// How deep a surface can hold snow: a wide card carries a real drift,
+    /// a round button only a cap.
+    private func capacity(of rect: CGRect) -> CGFloat {
+        min(Self.deepest, max(5, rect.width * 0.045))
+    }
 
     private func rnd(_ range: ClosedRange<CGFloat>) -> CGFloat { .random(in: range) }
 
@@ -141,8 +238,179 @@ nonisolated final class PrecipSim {
         return best
     }
 
+    /// The same, and which surface it was.
+    private func landingIndex(x: CGFloat, from y0: CGFloat, to y1: CGFloat,
+                              on colliders: [CGRect], skipping skip: UUID? = nil) -> (edge: CGFloat, index: Int)? {
+        var best: (edge: CGFloat, index: Int)?
+        for (j, rect) in colliders.enumerated() where ids[j] != skip {
+            guard let edge = top(of: rect, at: x), edge >= y0, edge < y1 else { continue }
+            if best == nil || edge < best!.edge { best = (edge, j) }
+        }
+        return best
+    }
+
+    /// The height of a surface's lower edge at `x`: the top's mirror image.
+    private func bottom(of rect: CGRect, at x: CGFloat) -> CGFloat? {
+        top(of: rect, at: x).map { rect.maxY - ($0 - rect.minY) }
+    }
+
     private func inside(_ colliders: [CGRect], x: CGFloat, y: CGFloat) -> Bool {
         colliders.contains { $0.insetBy(dx: 2, dy: 3).contains(CGPoint(x: x, y: y)) }
+    }
+
+    // MARK: Lying snow
+
+    /// How deep the snow lies on a surface at `x`.
+    private func depth(on id: UUID, rect: CGRect, at x: CGFloat) -> CGFloat {
+        guard let pile = piles[id], pile.count > 1 else { return 0 }
+        let f = (x - rect.minX) / Self.bin
+        let i = Int(f.rounded(.down))
+        guard i >= 0, i < pile.count - 1 else { return 0 }
+        let t = f - CGFloat(i)
+        return pile[i] * (1 - t) + pile[i + 1] * t
+    }
+
+    /// A flake's worth of snow, heaped where it landed. The deeper the drift
+    /// already is, the less of it stays.
+    private func deposit(_ amount: CGFloat, on id: UUID, rect: CGRect, at x: CGFloat) {
+        let count = max(2, Int(rect.width / Self.bin) + 1)
+        var pile = piles[id] ?? []
+        if pile.count != count { pile = Array(repeating: 0, count: count) }
+        let centre = Int(((x - rect.minX) / Self.bin).rounded())
+        for k in -4...4 where pile.indices.contains(centre + k) {
+            let room = max(0, 1 - pile[centre + k] / capacity(of: rect))
+            pile[centre + k] += amount * exp(-CGFloat(k * k) / 4.5) * room
+        }
+        piles[id] = pile
+    }
+
+    /// A stretch of drift breaks away. The crack starts at `centre` and runs
+    /// outward, so the middle goes first and the ends follow; it comes off
+    /// in slabs a few points wide, not as dust.
+    private func release(from pile: inout [CGFloat], id: UUID, rect: CGRect, centre: Int, reach: Int) {
+        var k = -reach
+        while k <= reach {
+            let span = Int(rnd(3...6))
+            var tallest: CGFloat = 0
+            var first = Int.max, last = Int.min
+            for i in (centre + k)..<(centre + k + span) where pile.indices.contains(i) && abs(i - centre) <= reach {
+                let share = 0.94 * (1 - pow(abs(CGFloat(i - centre)) / CGFloat(reach + 1), 2))
+                let gone = pile[i] * share
+                guard gone > 0.35 else { continue }
+                pile[i] -= gone
+                tallest = max(tallest, gone)
+                first = min(first, i)
+                last = max(last, i)
+            }
+            k += span
+            guard first <= last, chunks.count < 110 else { continue }
+            let middle = CGFloat(first + last) / 2
+            let x = rect.minX + middle * Self.bin
+            guard let edge = top(of: rect, at: x) else { continue }
+            let off = middle - CGFloat(centre)
+            chunks.append(Chunk(x: x, y: edge - tallest / 2,
+                                vx: off * rnd(0.6...1.8) + rnd(-7...7), vy: rnd(0...10),
+                                w: CGFloat(last - first + 1) * Self.bin + 2.5, h: max(2.4, tallest),
+                                angle: 0, spin: rnd(-2.4...2.4),
+                                wait: abs(off) * 0.016 + rnd(0...0.05), seed: rnd(0...100), origin: id))
+        }
+    }
+
+    /// A slab comes down on a surface: most of it stays, heaped where it
+    /// hit, the rest goes up as powder, and a deep drift under it may go too.
+    private func impact(_ c: Chunk, on j: Int, at surface: CGFloat) {
+        let rect = rects[j], id = ids[j]
+        let mass = c.w * c.h
+        let count = max(2, Int(rect.width / Self.bin) + 1)
+        var pile = piles[id] ?? []
+        if pile.count != count { pile = Array(repeating: 0, count: count) }
+        let centre = Int(((c.x - rect.minX) / Self.bin).rounded())
+        let half = max(2, Int(c.w / Self.bin * 0.8))
+        let each = mass * 0.7 / Self.bin / CGFloat(half * 2 + 1) * 1.5
+        for k in -half...half where pile.indices.contains(centre + k) {
+            pile[centre + k] += each * (1 - abs(CGFloat(k)) / CGFloat(half + 1))
+        }
+        piles[id] = pile
+
+        let hard = min(1.5, 0.5 + c.vy / 600)
+        for _ in 0..<Int(10 + mass / 3) where powder.count < 700 {
+            powder.append(Powder(x: c.x + rnd(-c.w / 2...c.w / 2), y: surface - rnd(0...2),
+                                 vx: rnd(-85...85) * hard, vy: -rnd(6...60) * hard,
+                                 radius: rnd(0.7...2.0), age: 0, life: rnd(0.5...1.2)))
+        }
+        if mass > 16, depth(on: id, rect: rect, at: c.x) > capacity(of: rect) * 0.4, rnd(0...1) < 0.6 {
+            shaken.append((id, c.x))
+        }
+    }
+
+    /// The drifts' own slow life: the fine snow nobody sees land, the slump
+    /// of anything too steep to stand, and the melt once it stops.
+    private func settle(dt: CGFloat, snow: CGFloat, rain: CGFloat) {
+        piles = piles.filter { ids.contains($0.key) }
+        for (j, id) in ids.enumerated() {
+            let rect = rects[j]
+            let count = max(2, Int(rect.width / Self.bin) + 1)
+            var pile = piles[id] ?? []
+            if pile.count != count {
+                guard snow > 0 else { piles[id] = nil; continue }
+                pile = Array(repeating: 0, count: count)
+            }
+            if snow > 0 {
+                for i in pile.indices {
+                    pile[i] += snow * 0.11 * Self.hurry * dt * rnd(0...2) * max(0, 1 - pile[i] / capacity(of: rect))
+                }
+            } else {
+                let melt = (1.1 + 5 * rain) * dt
+                for i in pile.indices { pile[i] = max(0, pile[i] - melt) }
+                if pile.allSatisfy({ $0 == 0 }) { piles[id] = nil; continue }
+            }
+            // Snow stands only so steep; past that it slides to the lower side.
+            let steepest: CGFloat = 2.4
+            for i in 0..<(pile.count - 1) {
+                let d = pile[i] - pile[i + 1]
+                if abs(d) > steepest {
+                    let move = (abs(d) - steepest) * 0.5 * (d > 0 ? 1 : -1)
+                    pile[i] -= move
+                    pile[i + 1] += move
+                }
+            }
+            // And it rounds off, thinning to nothing where the edge curves away.
+            let radius = rect.height <= 110 ? min(rect.height, rect.width) / 2 : 26
+            var smooth = pile
+            for i in pile.indices {
+                let a = pile[max(i - 1, 0)], b = pile[min(i + 1, pile.count - 1)]
+                smooth[i] = pile[i] + (a + b - 2 * pile[i]) * min(0.45, 1.4 * dt)
+                let inset = min(CGFloat(i), CGFloat(pile.count - 1 - i)) * Self.bin
+                // A drift never stands on the rounded shoulder itself: it
+                // ends in a rounded nose short of where the edge curves away.
+                let hold: CGFloat
+                if rect.width < radius * 3.2 {
+                    // A round button wears its snow as a cap over the crown.
+                    let off = abs(CGFloat(i) * Self.bin - rect.width / 2) / (rect.width * 0.36)
+                    hold = max(0, 1 - off * off)
+                } else {
+                    let shoulder = min(1, max(0, (inset - radius * 0.8) / max(radius * 1.1, 16)))
+                    hold = shoulder * shoulder * (3 - 2 * shoulder)
+                }
+                smooth[i] = min(smooth[i], capacity(of: rect) * hold * 1.2)
+            }
+            // Deep snow does not stay put for ever: now and then a stretch
+            // of it lets go, the deeper the likelier, and the bare patch
+            // starts to fill again. A slab landing on it from above can set
+            // off a bigger one.
+            let limit = capacity(of: rect)
+            if snow > 0, let start = smooth.indices.randomElement(),
+               smooth[start] > limit * 0.62,
+               rnd(0...1) < dt * 0.07 * Self.hurry * (smooth[start] / limit) * CGFloat(smooth.count) / 40 {
+                release(from: &smooth, id: id, rect: rect, centre: start, reach: Int(rnd(5...12)))
+            }
+            for hit in shaken where hit.id == id {
+                let centre = Int(((hit.x - rect.minX) / Self.bin).rounded())
+                release(from: &smooth, id: id, rect: rect, centre: centre, reach: Int(rnd(12...26)))
+            }
+            piles[id] = smooth
+        }
+        shaken.removeAll()
     }
 
     // MARK: Spawning
@@ -191,7 +459,9 @@ nonisolated final class PrecipSim {
 
     // MARK: Stepping
 
-    func step(to date: Date, size newSize: CGSize, scene: SkyScene, colliders: [CGRect]) {
+    func step(to date: Date, size newSize: CGSize, scene: SkyScene, ids: [UUID], colliders: [CGRect]) {
+        self.ids = ids
+        rects = colliders
         let dt = CGFloat(min(max(date.timeIntervalSince(last ?? date), 0), 1.0 / 20.0))
         let first = last == nil || newSize != size
         last = date
@@ -212,8 +482,11 @@ nonisolated final class PrecipSim {
             d.x += d.vx * dt
             d.y += d.vy * dt
             var spent = d.y - d.length > size.height
-            if let edge = landing(x: d.x, from: y0, to: d.y, on: colliders) {
-                if edge > 0 { splash(x: d.x, y: edge, strength: 0.7 + 0.3 * d.vy / 1350) }
+            if let hit = landingIndex(x: d.x, from: y0, to: d.y, on: colliders) {
+                if hit.edge > 0 {
+                    splash(x: d.x, y: hit.edge, strength: 0.7 + 0.3 * d.vy / 1350)
+                    wet[ids[hit.index], default: 0] += 0.07
+                }
                 spent = true
             } else if inside(colliders, x: d.x, y: d.y) {
                 spent = true        // a surface scrolled up under it
@@ -242,6 +515,48 @@ nonisolated final class PrecipSim {
             return c.age < 0.18 ? c : nil
         }
 
+        // Water that landed runs to the lower edge, hangs there and drips.
+        wet = wet.filter { ids.contains($0.key) }
+        for (j, id) in ids.enumerated() {
+            guard var level = wet[id] else { continue }
+            level = min(level, 2.5) - 0.22 * dt
+            if level <= 0 { wet[id] = nil; continue }
+            let rect = colliders[j]
+            let radius = rect.height <= 110 ? min(rect.height, rect.width) / 2 : 26
+            let room = rect.width - radius * 1.2
+            if room > 4, beads.count < 48, rnd(0...1) < dt * level * 0.9 * min(1.6, room / 160) {
+                beads.append(Bead(id: id, dx: radius * 0.6 + rnd(0...room), size: rnd(1.5...2.6),
+                                  grown: 0, pace: rnd(0.7...1.6)))
+                level -= 0.18
+            }
+            wet[id] = max(level, 0.001)
+        }
+        beads = beads.compactMap { b in
+            guard let j = ids.firstIndex(of: b.id) else { return nil }
+            var b = b
+            b.grown += dt / b.pace
+            guard b.grown >= 1 else { return b }
+            let rect = colliders[j]
+            if let edge = bottom(of: rect, at: rect.minX + b.dx), drips.count < 60 {
+                drips.append(Drip(x: rect.minX + b.dx, y: edge + b.size, vy: 30, size: b.size, origin: b.id))
+            }
+            return nil
+        }
+        drips = drips.compactMap { d in
+            var d = d
+            let y0 = d.y
+            d.vy += 1500 * dt
+            d.y += d.vy * dt
+            if let hit = landingIndex(x: d.x, from: y0, to: d.y, on: colliders, skipping: d.origin) {
+                if hit.edge > 0 {
+                    splash(x: d.x, y: hit.edge, strength: 1.1)
+                    wet[ids[hit.index], default: 0] += 0.12
+                }
+                return nil
+            }
+            return d.y > size.height + 10 ? nil : d
+        }
+
         // Snow.
         let wantFlakes = scene.snow > 0 ? Int(area * (14 + 60 * scene.snow)) : 0
         while flakes.count < wantFlakes { flakes.append(newFlake(anywhere: first)) }
@@ -249,20 +564,22 @@ nonisolated final class PrecipSim {
         while i < flakes.count {
             var f = flakes[i]
             var spent = false
-            if f.settled >= 0 {
-                f.settled += dt
-                // A surface that moves takes its snow with it, in effect.
-                spent = f.settled > 1.8 || !colliders.contains { top(of: $0, at: f.x).map { abs($0 - f.y - f.radius * 0.4) < 6 } ?? false }
-            } else {
-                let y0 = f.y
-                f.x += (sin(f.phase + clock * 1.3) * 14 + f.vy * slant * 3) * dt
-                f.y += f.vy * dt
-                if let edge = landing(x: f.x, from: y0 + f.radius, to: f.y + f.radius, on: colliders), edge > 0 {
-                    f.y = edge - f.radius * 0.4
-                    f.settled = 0
-                } else if f.y - f.radius > size.height || inside(colliders, x: f.x, y: f.y) {
-                    spent = true
+            let y0 = f.y
+            f.x += (sin(f.phase + clock * 1.3) * 14 + f.vy * slant * 3) * dt
+            f.y += f.vy * dt
+            // It lands on the snow already lying there, and joins it.
+            var landed = false
+            for (j, rect) in colliders.enumerated() {
+                guard let edge = top(of: rect, at: f.x), edge > 0 else { continue }
+                let surface = edge - depth(on: ids[j], rect: rect, at: f.x)
+                if surface >= y0 + f.radius, surface < f.y + f.radius {
+                    deposit(0.8 + f.radius * 0.6, on: ids[j], rect: rect, at: f.x)
+                    landed = true
+                    break
                 }
+            }
+            if landed || f.y - f.radius > size.height || inside(colliders, x: f.x, y: f.y) {
+                spent = true
             }
             if spent {
                 if flakes.count > wantFlakes { flakes.remove(at: i); continue }
@@ -283,7 +600,13 @@ nonisolated final class PrecipSim {
             p.x += p.vx * dt
             p.y += p.vy * dt
             var spent = p.y - 20 > size.height || p.x < -20 || p.x > size.width + 20
-            if p.vy > 0, let edge = landing(x: p.x, from: y0, to: p.y, on: colliders), edge > 0 {
+            if p.vy > 0, let hit = landingIndex(x: p.x, from: y0, to: p.y, on: colliders), hit.edge > 0 {
+                let edge = hit.edge
+                if p.bounces >= 2, rests.count < 90 {
+                    // Spent: it lies where it stopped until it melts.
+                    rests.append(Rest(id: ids[hit.index], dx: p.x - colliders[hit.index].minX,
+                                      radius: p.radius, age: 0, life: rnd(1.8...4.2)))
+                }
                 if p.bounces < 2 {
                     p.y = edge - 0.5
                     p.vy = -p.vy * rnd(0.26...0.40)
@@ -300,7 +623,59 @@ nonisolated final class PrecipSim {
             pellets[i] = p
             i += 1
         }
+
+        settle(dt: dt, snow: CGFloat(scene.snow), rain: CGFloat(scene.rain))
+
+        rests = rests.compactMap { r in
+            guard ids.contains(r.id) else { return nil }
+            var r = r
+            r.age += dt
+            return r.age < r.life ? r : nil
+        }
+
+        // Slabs on their way down: they wait for the crack to reach them,
+        // then fall, turning, shedding powder, until something stops them.
+        chunks = chunks.compactMap { c in
+            var c = c
+            c.wait -= dt            // below zero it counts the time fallen
+            if c.wait > 0 { return c }
+            let y0 = c.y
+            c.vy += 1050 * dt
+            c.vx *= 1 - 0.7 * dt
+            c.x += c.vx * dt
+            c.y += c.vy * dt
+            c.angle += c.spin * dt
+            // It pours more than it drops: fine snow streams off it all the way.
+            if powder.count < 700, rnd(0...1) < dt * 80 {
+                powder.append(Powder(x: c.x + rnd(-c.w / 2...c.w / 2), y: c.y - rnd(0...c.h),
+                                     vx: rnd(-14...14) + c.vx * 0.4, vy: c.vy * rnd(0.25...0.6),
+                                     radius: rnd(0.6...1.6), age: 0, life: rnd(0.4...1.0)))
+            }
+            for (j, rect) in colliders.enumerated() where ids[j] != c.origin {
+                guard let edge = top(of: rect, at: c.x), edge > 0 else { continue }
+                let surface = edge - depth(on: ids[j], rect: rect, at: c.x)
+                if surface >= y0 + c.h / 2 - 1, surface < c.y + c.h / 2 {
+                    impact(c, on: j, at: surface)
+                    return nil
+                }
+            }
+            return c.y - c.h > size.height ? nil : c
+        }
+        powder = powder.compactMap { p in
+            var p = p
+            p.age += dt
+            guard p.age < p.life else { return nil }
+            p.vy += 140 * dt
+            p.vx *= 1 - 2.4 * dt
+            p.vy *= 1 - 1.6 * dt
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            return p
+        }
     }
+
+    /// Whether anything is loose in the air for the front layer to draw.
+    var hasLoose: Bool { !chunks.isEmpty || !powder.isEmpty }
 
     // MARK: Drawing
 
@@ -330,12 +705,108 @@ nonisolated final class PrecipSim {
                          with: .color(.white.opacity(0.55 * fade)))
         }
         for f in flakes {
-            let fade = f.settled >= 0 ? max(0, 1 - f.settled / 1.8) : 1
             let r = f.radius * 1.5
             let centre = CGPoint(x: f.x, y: f.y)
             context.fill(Path(ellipseIn: CGRect(x: f.x - r, y: f.y - r, width: r * 2, height: r * 2)),
-                         with: .radialGradient(Gradient(colors: [.white.opacity(f.alpha * fade), .white.opacity(0)]),
+                         with: .radialGradient(Gradient(colors: [.white.opacity(f.alpha), .white.opacity(0)]),
                                                center: centre, startRadius: f.radius * 0.35, endRadius: r))
+        }
+        for (j, id) in ids.enumerated() {
+            guard let pile = piles[id], let deepest = pile.max(), deepest > 0.3 else { continue }
+            let rect = rects[j]
+            let seed = rect.width
+            var crest: [CGPoint] = [], foot: [CGPoint] = []
+            let lying = pile.indices.filter { pile[$0] > 0.05 }
+            guard let firstLying = lying.first, let lastLying = lying.last else { continue }
+            for (i, h) in pile.enumerated() where h > 0.05 {
+                let along = CGFloat(i) * Self.bin
+                // Each end runs out to nothing, the way a drift feathers.
+                let fromEnd = CGFloat(min(i - firstLying, lastLying - i)) * Self.bin
+                let feather = min(1, fromEnd / 14) * (2 - min(1, fromEnd / 14))
+                let x = min(rect.minX + along, rect.maxX)
+                guard let edge = top(of: rect, at: x) else { continue }
+                // Snow lies in mounds and hollows, never level: long swells,
+                // clumps on them, and a fine roughness on top of both.
+                let swell = 0.55 * lump(along / 34, seed) + 0.32 * lump(along / 13, seed + 9)
+                          + 0.13 * lump(along / 5, seed + 23)
+                let height = h * (0.55 + 0.75 * swell) + min(h, 2) * 0.5 * (lump(along / 3.2, seed + 41) - 0.5)
+                crest.append(CGPoint(x: x, y: edge + 0.6 - (max(0.2, height) + 0.6) * feather))
+                foot.append(CGPoint(x: x, y: edge + 0.6))
+            }
+            guard crest.count > 3 else { continue }
+            var drift = Path()
+            drift.move(to: foot[0])
+            drift.addLine(to: crest[0])
+            for k in 1..<crest.count {
+                let mid = CGPoint(x: (crest[k - 1].x + crest[k].x) / 2, y: (crest[k - 1].y + crest[k].y) / 2)
+                drift.addQuadCurve(to: mid, control: crest[k - 1])
+            }
+            drift.addLine(to: crest[crest.count - 1])
+            for point in foot.reversed() { drift.addLine(to: point) }
+            drift.closeSubpath()
+
+            let top = rect.minY - deepest * 1.3, base = rect.minY + 1
+            context.drawLayer { layer in
+                // The shade it throws on the glass under it.
+                layer.addFilter(.shadow(color: .black.opacity(0.22), radius: 2.5, y: 1.6))
+                // Lit from above; blue in its own shadow toward the foot.
+                layer.fill(drift, with: .linearGradient(
+                    Gradient(stops: [.init(color: .white, location: 0),
+                                     .init(color: Color(red: 0.93, green: 0.96, blue: 1), location: 0.55),
+                                     .init(color: Color(red: 0.74, green: 0.82, blue: 0.95), location: 1)]),
+                    startPoint: CGPoint(x: rect.midX, y: top),
+                    endPoint: CGPoint(x: rect.midX, y: base)))
+            }
+            // The hollows between the mounds sit in soft shadow, and a few
+            // crystals catch the light.
+            context.drawLayer { layer in
+                layer.clip(to: drift)
+                layer.addFilter(.blur(radius: 1.6))
+                var n = 0
+                var along: CGFloat = 6
+                while along < rect.width - 6 {
+                    let r = 2.2 + 3.4 * lump(CGFloat(n) * 1.7, seed + 57)
+                    let x = rect.minX + along
+                    let depth = self.depth(on: id, rect: rect, at: x)
+                    if depth > 2.5, lump(CGFloat(n) * 0.9, seed + 71) > 0.45 {
+                        let y = rect.minY - depth * (0.15 + 0.4 * lump(CGFloat(n) * 2.3, seed + 83))
+                        layer.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r * 0.55, width: r * 2, height: r * 1.1)),
+                                   with: .color(Color(red: 0.62, green: 0.72, blue: 0.90).opacity(0.28)))
+                    }
+                    along += 7 + 9 * lump(CGFloat(n) * 3.1, seed + 97)
+                    n += 1
+                }
+            }
+        }
+        for b in beads {
+            guard let j = ids.firstIndex(of: b.id),
+                  let edge = bottom(of: rects[j], at: rects[j].minX + b.dx) else { continue }
+            // A bead swelling under the edge, drawn out longer as it fills.
+            let g = min(1, b.grown)
+            let w = b.size * (0.55 + 0.45 * g), h = b.size * (0.5 + 1.5 * g * g)
+            let x = rects[j].minX + b.dx
+            let body = Path(ellipseIn: CGRect(x: x - w, y: edge - h * 0.35, width: w * 2, height: h * 1.7))
+            context.fill(body, with: .color(.white.opacity(0.30)))
+            context.fill(Path(ellipseIn: CGRect(x: x - w * 0.45, y: edge + h * 0.55, width: w * 0.7, height: w * 0.7)),
+                         with: .color(.white.opacity(0.75)))
+        }
+        for d in drips {
+            let stretch = d.size * (1.6 + d.vy * 0.012)
+            context.fill(Path(ellipseIn: CGRect(x: d.x - d.size * 0.5, y: d.y - stretch,
+                                                width: d.size, height: stretch)),
+                         with: .linearGradient(Gradient(colors: [.white.opacity(0.05), .white.opacity(0.7)]),
+                                               startPoint: CGPoint(x: d.x, y: d.y - stretch),
+                                               endPoint: CGPoint(x: d.x, y: d.y)))
+        }
+        for r in rests {
+            guard let j = ids.firstIndex(of: r.id),
+                  let edge = top(of: rects[j], at: rects[j].minX + r.dx) else { continue }
+            let left = min(1, (r.life - r.age) / 0.7)
+            let radius = r.radius * (0.4 + 0.6 * left)
+            let x = rects[j].minX + r.dx
+            context.fill(Path(ellipseIn: CGRect(x: x - radius, y: edge - radius * 1.7,
+                                                width: radius * 2, height: radius * 2)),
+                         with: .color(Color(red: 0.93, green: 0.96, blue: 1).opacity(0.9 * left)))
         }
         for p in pellets {
             if p.bounces == 0 {
@@ -348,6 +819,54 @@ nonisolated final class PrecipSim {
             context.fill(Path(ellipseIn: CGRect(x: p.x - p.radius, y: p.y - p.radius,
                                                 width: p.radius * 2, height: p.radius * 2)),
                          with: .color(Color(red: 0.93, green: 0.96, blue: 1).opacity(0.9)))
+        }
+    }
+
+    /// What has broken loose, drawn above everything on the screen: the
+    /// slabs falling past the page and the powder around them. `shift` moves
+    /// from this layer's own canvas to the one drawing.
+    func drawFront(in context: inout GraphicsContext, shift: CGPoint) {
+        context.translateBy(x: shift.x, y: shift.y)
+        for p in powder {
+            let fade = 1 - p.age / p.life
+            let r = p.radius * (1 + 1.4 * p.age / p.life)
+            context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)),
+                         with: .radialGradient(Gradient(colors: [.white.opacity(0.6 * fade), .white.opacity(0)]),
+                                               center: CGPoint(x: p.x, y: p.y), startRadius: 0, endRadius: r))
+        }
+        for c in chunks {
+            // Not a solid thing: a clot of loose snow, tight as it lets go
+            // and coming apart as it falls, smeared by its own speed.
+            let fallen = max(0, -c.wait)
+            let loosen = 1 + fallen * 1.25
+            let smear = 1 + c.vy / 520
+            let grains = min(48, max(16, Int(c.w * c.h / 1.8)))
+            let ca = cos(c.angle), sa = sin(c.angle)
+            // The haze that holds the grains together.
+            // Most of what the eye sees is the plume: a soft white body,
+            // drawn out upward into the veil it leaves behind.
+            let hw = c.w * 0.6 * loosen, hh = max(c.h, 4) * 0.8 * loosen * smear
+            let tail = min(70, c.vy * 0.085)
+            var plume = context
+            plume.translateBy(x: c.x, y: c.y - tail * 0.45)
+            plume.scaleBy(x: 1, y: (hh + tail * 0.55) / hw)
+            plume.fill(Path(ellipseIn: CGRect(x: -hw, y: -hw, width: hw * 2, height: hw * 2)),
+                       with: .radialGradient(Gradient(colors: [.white.opacity(0.62 / loosen),
+                                                               .white.opacity(0.22 / loosen), .white.opacity(0)]),
+                                             center: .zero, startRadius: 0, endRadius: hw))
+            for k in 0..<grains {
+                let n = CGFloat(k)
+                let ox = (lump(n * 1.71, c.seed) - 0.5) * c.w * loosen
+                let oy = (lump(n * 2.93, c.seed + 5) - 0.5) * c.h * loosen
+                // The lighter grains are left behind, above.
+                let lag = lump(n * 0.57, c.seed + 17) * fallen * c.vy * 0.10
+                let x = c.x + ox * ca - oy * sa
+                let y = c.y + ox * sa + oy * ca - lag
+                let r = 0.55 + 1.15 * lump(n * 0.77, c.seed + 9)
+                context.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r * smear, width: r * 2, height: r * 2 * smear)),
+                             with: .radialGradient(Gradient(colors: [.white.opacity(0.8), .white.opacity(0)]),
+                                                   center: CGPoint(x: x, y: y), startRadius: r * 0.2, endRadius: r * smear))
+            }
         }
     }
 }

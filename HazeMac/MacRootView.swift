@@ -291,7 +291,8 @@ struct MacRootView: View {
             }
         }
         .hazeSheet(isPresented: $windows.showAlerts) { close in
-            AlertDetailView(alerts: viewModel.bundle?.alerts ?? [], onClose: close)
+            AlertDetailView(alerts: viewModel.bundle?.alerts ?? [], onClose: close,
+                            timezone: viewModel.bundle?.timezone ?? .current)
         }
         // The cards themselves, over a blur of the whole window.
         .overlay { MacCardOverlay(presenter: cards) }

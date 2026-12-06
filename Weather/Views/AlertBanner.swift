@@ -74,6 +74,8 @@ struct AlertDetailView: View {
     let alerts: [WeatherAlert]
     /// Set when shown as a card in the Mac window rather than a sheet.
     var onClose: (() -> Void)? = nil
+    /// The place's clock, for when each advisory runs out.
+    var timezone: TimeZone = .current
     @Environment(\.dismiss) private var dismiss
     /// On the iPhone Duo the close button stands in the rail.
     @Environment(\.controlRailEdge) private var railEdge
@@ -85,13 +87,14 @@ struct AlertDetailView: View {
                 .ignoresSafeArea()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
                             CardLabel(systemImage: "exclamationmark.triangle",
                                       title: "Active Advisories")
+                            // The card below names it; this only counts.
                             Text(alerts.count == 1
-                                 ? (alerts.first?.event ?? "Advisory")
+                                 ? "One advisory in force"
                                  : "\(alerts.count) advisories in force")
                                 .font(.serif(size: 27))
                                 .foregroundStyle(.white)
@@ -129,38 +132,139 @@ struct AlertDetailView: View {
     }
 
     private func advisory(_ alert: WeatherAlert) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(alert.event)
-                .font(.serif(.title3, weight: .semibold))
-                .foregroundStyle(alert.isUrgent ? Color(hex: 0xFF9A8C) : Color(hex: 0xF5C46B))
+        let accent = alert.isUrgent ? Color(hex: 0xFF9A8C) : Color(hex: 0xF5C46B)
+        let sections = AlertText.sections(alert.details)
+        return VStack(alignment: .leading, spacing: 0) {
+            // What it is, how serious, and how long it runs.
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(alert.severity == "Unknown" ? "Advisory" : alert.severity)
+                        .font(.serif(.caption, weight: .semibold))
+                        .textCase(.uppercase)
+                        .tracking(1.3)
+                }
+                .foregroundStyle(accent)
 
-            if let headline = alert.headline {
-                Text(headline)
-                    .font(.serif(.subheadline, italic: true))
-                    .foregroundStyle(.white.opacity(0.8))
+                Text(alert.event)
+                    .font(.serif(size: 24, relativeTo: .title2))
+                    .foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let ends = alert.ends {
+                    Text("Until \(Self.until(ends, timezone: timezone))")
+                        .font(.serif(.subheadline, italic: true))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+            }
+            .padding(.bottom, sections.isEmpty ? 0 : 16)
+
+            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+                Rectangle().fill(.white.opacity(0.10)).frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 5) {
+                    if let label = section.label {
+                        Text(label)
+                            .font(.serif(.caption, weight: .semibold))
+                            .textCase(.uppercase)
+                            .tracking(1.3)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    Text(section.body)
+                        .font(.serif(.callout))
+                        .lineSpacing(3)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 13)
             }
 
-            if !alert.details.isEmpty {
-                Text(alert.details)
-                    .font(.serif(.body))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if let instruction = alert.instruction, !instruction.isEmpty {
-                Text(instruction)
-                    .font(.serif(.body, italic: true))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
+            if let instruction = alert.instruction.map(AlertText.reflowed), !instruction.isEmpty {
+                // What to do about it, set apart from what it is.
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("What to do")
+                        .font(.serif(.caption, weight: .semibold))
+                        .textCase(.uppercase)
+                        .tracking(1.3)
+                        .foregroundStyle(accent)
+                    Text(instruction)
+                        .font(.serif(.callout))
+                        .lineSpacing(3)
+                        .foregroundStyle(.white.opacity(0.92))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.top, 4)
             }
 
             Text(alert.source)
                 .font(.serif(.caption))
-                .foregroundStyle(.white.opacity(0.6))
-                .padding(.top, 2)
-
-            Divider().overlay(Color.white.opacity(0.14))
+                .foregroundStyle(.white.opacity(0.5))
+                .padding(.top, 14)
         }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous)
+            .strokeBorder(.white.opacity(0.10), lineWidth: 0.6))
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "Sunday at 12:00 AM", on the place's own clock.
+    private static func until(_ date: Date, timezone: TimeZone) -> String {
+        var day = Date.FormatStyle().weekday(.wide)
+        day.timeZone = timezone
+        return "\(date.formatted(day)) at \(Fmt.time(date, timezone: timezone))"
+    }
+}
+
+/// The NWS writes its advisories for teletype: lines broken at a fixed
+/// column, and the body as starred WHAT / WHERE / WHEN / IMPACTS paragraphs.
+/// This turns that into running prose under plain labels.
+nonisolated enum AlertText {
+    struct Section: Equatable {
+        /// "What", "Where", "Impacts"; nil for an unlabelled paragraph.
+        let label: String?
+        let body: String
+    }
+
+    /// One paragraph's hard-wrapped lines joined back into a sentence.
+    static func reflowed(_ text: String) -> String {
+        paragraphs(text).joined(separator: "\n\n")
+    }
+
+    static func sections(_ text: String) -> [Section] {
+        paragraphs(text).compactMap { paragraph in
+            var body = paragraph
+            var label: String?
+            if body.hasPrefix("*") {
+                body = String(body.dropFirst()).trimmingCharacters(in: .whitespaces)
+                if let dots = body.range(of: "..."),
+                   body[..<dots.lowerBound].count <= 32,
+                   body[..<dots.lowerBound].allSatisfy({ $0.isUppercase || $0 == " " || $0 == "/" || $0 == "&" }) {
+                    label = body[..<dots.lowerBound].capitalized
+                    body = String(body[dots.upperBound...]).trimmingCharacters(in: .whitespaces)
+                }
+            }
+            // "...HEADLINE IN EFFECT..." loses its teletype dots.
+            while body.hasPrefix(".") { body.removeFirst() }
+            while body.hasSuffix("..") { body.removeLast() }
+            body = body.trimmingCharacters(in: .whitespaces)
+            return body.isEmpty ? nil : Section(label: label, body: body)
+        }
+    }
+
+    private static func paragraphs(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n\n")
+            .map { block in
+                block.split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+            }
+            .filter { !$0.isEmpty }
     }
 }

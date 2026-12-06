@@ -35,7 +35,6 @@ struct WeatherScreen: View {
 
     @State private var selectedDay: DayForecast?
     @State private var showAlerts = false
-    @State private var topBarOpacity: Double = 1
     /// On the Duo the controls stand in the status bar's column instead;
     /// the top row keeps only an advisory.
     @Environment(\.controlRailEdge) private var railEdge
@@ -230,13 +229,6 @@ struct WeatherScreen: View {
             } action: { _, overscroll in
                 trackPull(overscroll)
             }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
-                // Fade the top controls out the moment the page starts to scroll.
-                let target = max(0, min(1, 1 - y / 30))
-                if abs(target - topBarOpacity) > 0.01 {
-                    withAnimation(.easeOut(duration: 0.18)) { topBarOpacity = target }
-                }
-            }
             // Reserve room for the floating controls without drawing them inside
             // the scroll view, so the progressive top blur can sit *beneath* the
             // (still-sharp) buttons.
@@ -299,7 +291,7 @@ struct WeatherScreen: View {
                 .railSheetRoot()
         }
         .sheet(isPresented: $showAlerts) {
-            AlertDetailView(alerts: activeAlerts)
+            AlertDetailView(alerts: activeAlerts, timezone: bundle.timezone)
                 .railSheetRoot()
         }
     }
@@ -458,8 +450,6 @@ struct WeatherScreen: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 22)
         .padding(.top, 4)
-        .opacity(topBarOpacity)
-        .allowsHitTesting(topBarOpacity > 0.1)
     }
 }
 

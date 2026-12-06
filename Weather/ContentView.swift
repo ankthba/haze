@@ -123,11 +123,18 @@ struct ContentView: View {
                             // the safe area leaves it a whole home-indicator
                             // (34pt on a 14 Pro) too high.
                             .environment(\.glassShade, statusBarShade)
+                            // Out in the weather like the page: rain breaks
+                            // on its top edge and snow lies along it.
+                            .environment(\.catchesRain, true)
                             .animation(.easeOut(duration: 0.2), value: statusBarShade)
                             .padding(.horizontal, BottomStatusBar.inset)
                             .padding(.bottom, BottomStatusBar.bottomGap - metrics.bottomSafeInset)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
+
+                        // Snow that slides off a drift falls in front of
+                        // everything, the bar included.
+                        PrecipitationFrontOverlay()
                     }
                     .onPreferenceChange(StatusBarShadeKey.self) { statusBarShade = $0 }
                     .animation(.spring(response: 0.4, dampingFraction: 0.85),
@@ -286,7 +293,8 @@ struct ContentView: View {
         .sheet(isPresented: Binding(
             get: { windows.showAlerts },
             set: { if $0 || !isLeavingForWideLayout { windows.showAlerts = $0 } })) {
-            AlertDetailView(alerts: viewModel.bundle?.alerts ?? [])
+            AlertDetailView(alerts: viewModel.bundle?.alerts ?? [],
+                            timezone: viewModel.bundle?.timezone ?? .current)
                 .railSheetRoot()
         }
         .sheet(isPresented: $showSearch) {
