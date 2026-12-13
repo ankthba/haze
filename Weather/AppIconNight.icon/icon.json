@@ -38,6 +38,21 @@
       "layers": [
         {
           "glass": false,
+          "image-name": "clouds.png",
+          "name": "clouds",
+          "opacity": 0.55,
+          "hidden-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "tinted",
+              "value": false
+            }
+          ]
+        },
+        {
+          "glass": false,
           "image-name": "sky.png",
           "name": "sky",
           "hidden-specializations": [
