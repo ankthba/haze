@@ -40,7 +40,7 @@
           "glass": false,
           "image-name": "clouds.png",
           "name": "clouds",
-          "opacity": 0.55,
+          "opacity": 0.42,
           "hidden-specializations": [
             {
               "value": true

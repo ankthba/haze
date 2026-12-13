@@ -60,6 +60,12 @@ struct IconStage: View {
         scene.softness = number("hazeIconSoft", scene.softness)
         scene.horizon = number("hazeIconHorizon", scene.horizon)
         scene.cloudScale = number("hazeIconScale", scene.cloudScale)
+        // (`-hazeIconCloud 1`: the cloud alone, white on black, to be an icon's
+        // cloud layer: how bright a point is, is how much cloud is there.)
+        if number("hazeIconCloud", 0) > 0 {
+            scene.lit = 0xFFFFFF
+            scene.shade = 0xFFFFFF
+        }
         return scene
     }
 
@@ -150,9 +156,13 @@ struct IconStage: View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             ZStack {
-                SkyBackground(condition: current.condition, now: now, sunrise: sunrise, sunset: sunset, bare: true)
-                // A little of the app's scrim, so the word holds over a bright cloud.
-                Color.black.opacity(number("hazeIconScrim", 0.08))
+                if number("hazeIconCloud", 0) > 0 {
+                    Color.black
+                } else {
+                    SkyBackground(condition: current.condition, now: now, sunrise: sunrise, sunset: sunset, bare: true)
+                    // A little of the app's scrim, so the word holds over a bright cloud.
+                    Color.black.opacity(number("hazeIconScrim", 0.08))
+                }
                 FrameTimeline(fast: scene.hasFall) { date in
                     let t = date.timeIntervalSince(SkyWeatherLayer.epoch) + 40
                     SkyWeatherLayer(frame: SkyStage.Frame(scene: scene,
