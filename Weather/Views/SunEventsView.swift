@@ -4,9 +4,10 @@
 //
 //  Tap the sun readout in the bottom bar to open this page: the next sunrise
 //  or sunset, rated for how likely it is to be worth stepping outside (or
-//  setting an alarm) for. The background is the sky the forecast is promising:
-//  ember and gold when the clouds are set up to burn, ash and slate when they
-//  aren't. The headline is a verdict; the table below it is the evidence.
+//  setting an alarm) for. Behind it is that sky as it should look from the
+//  street: the app's own, drawn with the cloud the forecast has for that hour
+//  and the sun where it will be. The page is set like the main one: a figure,
+//  a word for it, a sentence, and then the numbers it came from.
 //
 
 import SwiftUI
@@ -16,11 +17,11 @@ import SwiftUI
 extension SunQuality.Tier {
     var accent: Color {
         switch self {
-        case .poor:        return Color(hex: 0x9AA5B4)
-        case .fair:        return Color(hex: 0xC3CCD4)
+        case .poor:        return Color(hex: 0xC3C9D2)
+        case .fair:        return Color(hex: 0xDDE2E7)
         case .good:        return Color(hex: 0xF4D08A)
-        case .great:       return Color(hex: 0xF4A85C)
-        case .spectacular: return Color(hex: 0xFF7A52)
+        case .great:       return Color(hex: 0xFAC48A)
+        case .spectacular: return Color(hex: 0xFFB59C)
         }
     }
 }
@@ -44,7 +45,30 @@ struct SunEventsView: View {
     private var timezone: TimeZone { bundle.timezone }
 
     private var events: [SunEvent] {
-        SunQuality.upcomingEvents(in: bundle)
+        let events = SunQuality.upcomingEvents(in: bundle)
+        #if DEBUG
+        // `-hazeStormSunset`: every sunset is a storm clearing, for a look at one.
+        if let staged = UserDefaults.standard.string(forKey: "hazeSunsetCloud")?.split(separator: ",").compactMap({ Double($0) }),
+           staged.count == 4 {
+            // `-hazeSunsetCloud high,mid,low,score`
+            return events.map { event in
+                SunEvent(kind: event.kind, date: event.date, rating: .init(
+                    score: Int(staged[3]), canvas: 80, horizon: 80, clarity: 90, rainRisk: 0,
+                    cloudHigh: staged[0], cloudMid: staged[1], cloudLow: staged[2], humidity: 55,
+                    visibility: 24_000))
+            }
+        }
+        if ProcessInfo.processInfo.arguments.contains("-hazeStormSunset") {
+            return events.map { event in
+                guard event.kind == .sunset else { return event }
+                return SunEvent(kind: .sunset, date: event.date, rating: .init(
+                    score: 93, canvas: 100, horizon: 97, clarity: 92, rainRisk: 10,
+                    cloudHigh: 85, cloudMid: 45, cloudLow: 20, humidity: 84,
+                    visibility: 24_000, clearing: 1))
+            }
+        }
+        #endif
+        return events
     }
 
     /// The event the headline describes: the tapped row, or the next one up.
@@ -63,32 +87,27 @@ struct SunEventsView: View {
 
     var body: some View {
         ZStack {
-            SunSkyGradient(kind: featured?.kind ?? .sunset,
-                           score: featured?.rating?.score ?? 30)
-                .ignoresSafeArea()
+            if let featured {
+                SunSky(bundle: bundle, event: featured)
+            } else {
+                Color(hex: 0x1E2742).ignoresSafeArea()
+            }
 
             ScrollView {
-                VStack(spacing: 26) {
-                    if nextPair.count > 1 {
-                        eventSwitcher
-                    }
+                VStack(spacing: 38) {
                     if let event = featured {
-                        header(event)
-                        statRow(event)
-                        if let rating = event.rating {
-                            skyTable(event, rating)
-                        } else {
-                            unratedNote
+                        VStack(spacing: 0) {
+                            eventSwitcher
+                            header(event)
                         }
+                        moments(event)
+                        if events.count > 1 { daysAhead }
+                        if let rating = event.rating { conditions(event, rating) }
                     }
-                    if events.count > 1 {
-                        daysAhead
-                    }
-                    methodFootnote
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 30)
+                .frame(maxWidth: 560)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 36)
             }
             .scrollIndicators(.hidden)
             .safeAreaInset(edge: .top) { Color.clear.frame(height: Platform.sheetTopInset) }
@@ -137,156 +156,136 @@ struct SunEventsView: View {
         }
     }
 
-    // MARK: - Event switcher
-
-    /// Both upcoming events side by side, each wearing its own score; tapping
-    /// one hands it the rest of the page. The friend deciding tonight whether
-    /// tomorrow's sunrise deserves an alarm sees both answers at once.
-    private var eventSwitcher: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(nextPair.enumerated()), id: \.element.id) { index, event in
-                let isSelected = event.id == featured?.id
-                Button {
-                    Haptics.selection()
-                    selectedID = event.id
-                } label: {
-                    VStack(spacing: 3) {
-                        Text("\(dayLabel(event.date))'s \(event.kind.rawValue.lowercased())")
-                            .font(.serif(.subheadline, italic: true,
-                                         weight: isSelected ? .semibold : .regular))
-                        if let rating = event.rating {
-                            (Text("\(rating.score) · ")
-                             + Text(rating.tier.rawValue))
-                                .font(.serif(.caption))
-                        } else {
-                            Text(Fmt.time(event.date, timezone: timezone))
-                                .font(.serif(.caption))
-                        }
-                    }
-                    .foregroundStyle(.white.opacity(isSelected ? 1 : 0.5))
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(accessibilitySummary(event))
-                .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-
-                if index == 0 {
-                    Rectangle()
-                        .fill(.white.opacity(0.22))
-                        .frame(width: 0.6, height: 30)
-                }
-            }
-        }
-        .padding(.top, 6)
-    }
-
     // MARK: - Headline
 
-    /// The switcher above already names the featured event, so the headline's
-    /// own title only appears for a day picked from the list below.
-    private var featuredIsInPair: Bool {
-        nextPair.contains { $0.id == featured?.id }
+    private func name(_ event: SunEvent) -> String {
+        "\(dayLabel(event.date))\u{2019}s \(event.kind.rawValue.lowercased())"
     }
 
+    /// Both upcoming events side by side, so the friend deciding tonight
+    /// whether tomorrow's sunrise deserves an alarm can turn between them. A
+    /// day picked from the list below joins them while it's on show.
+    private var eventSwitcher: some View {
+        var shown = nextPair
+        if let featured, !shown.contains(where: { $0.id == featured.id }) { shown = [featured] }
+        let words = WordChoice(
+            label: "Event",
+            selection: Binding(get: { featured?.id ?? "" }, set: { selectedID = $0 }),
+            options: shown.map { ($0.id, name($0)) }, spacing: 22)
+        return ViewThatFits(in: .horizontal) {
+            words
+            ScrollView(.horizontal) { words }.scrollIndicators(.hidden)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    /// Set as the main page sets the weather: the figure, what to call it,
+    /// and a sentence.
     private func header(_ event: SunEvent) -> some View {
         VStack(spacing: 0) {
-            if !featuredIsInPair {
-                Text("\(dayLabel(event.date))'s \(event.kind.rawValue.lowercased())")
-                    .font(.serif(.subheadline, italic: true))
-                    .foregroundStyle(.white.opacity(0.8))
-            }
+            Text(event.rating.map { "\($0.score)" } ?? "–")
+                .font(.displaySerif(size: 118))
+                .foregroundStyle(.white)
+                .contentTransition(.numericText())
+                .padding(.top, 6)
+
+            Text(event.rating?.tier.rawValue ?? "Too far off to rate")
+                .font(.serif(.title3, italic: true))
+                .foregroundStyle(.white)
+                .padding(.top, -6)
+
+            Text("\(event.kind.rawValue) at \(Fmt.time(event.date, timezone: timezone))")
+                .font(.serif(.subheadline))
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(.top, 8)
 
             if let rating = event.rating {
-                Text("\(rating.score)")
-                    .font(.displaySerif(size: 118))
-                    .foregroundStyle(.white)
-                    .contentTransition(.numericText())
-                    .padding(.top, -4)
-
-                Text(rating.tier.rawValue)
-                    .font(.serif(.title3, italic: true))
-                    .foregroundStyle(rating.tier.accent)
-                    .padding(.top, -8)
-
-                // The standfirst, in the same voice as the home screen's brief.
                 Text(SunQuality.narrative(kind: event.kind, rating: rating,
                                           eventDate: event.date, timezone: timezone,
                                           voice: voice))
                     .font(.serif(.callout, italic: true))
                     .foregroundStyle(.white.opacity(0.88))
                     .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-                    .padding(.top, 18)
-                    .padding(.horizontal, 6)
-            } else {
-                Text(Fmt.time(event.date, timezone: timezone))
-                    .font(.displaySerif(size: 64))
-                    .foregroundStyle(.white)
-                    .padding(.top, 6)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 320)
+                    .padding(.top, 14)
             }
         }
+        .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
-        .padding(.top, 10)
         .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Stat grid
+    // MARK: - The particulars
 
-    /// The event's vitals, two to a line so nothing crowds: when and where on
-    /// the horizon to look, then when the light turns golden and the day's
-    /// span.
-    private func statRow(_ event: SunEvent) -> some View {
+    /// When to be there, and which way to face.
+    private func moments(_ event: SunEvent) -> some View {
+        let isSunset = event.kind == .sunset
+        func time(_ minutes: Double) -> String {
+            Fmt.time(event.date.addingTimeInterval(minutes * 60), timezone: timezone)
+        }
         let azimuth = SunPosition.azimuth(date: event.date,
                                           latitude: bundle.place.latitude,
                                           longitude: bundle.place.longitude)
-        let goldenValue: String = event.kind == .sunset
-            ? "from \(Fmt.time(event.date.addingTimeInterval(-3600), timezone: timezone))"
-            : "until \(Fmt.time(event.date.addingTimeInterval(3600), timezone: timezone))"
-        return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                stat(event.kind == .sunset ? "Sets" : "Rises",
-                     Fmt.time(event.date, timezone: timezone))
-                statDivider
-                stat("Look", Fmt.windDirectionLabel(azimuth))
+        let colorful = (event.rating?.score ?? 0) >= 45
+        return HStack(alignment: .top, spacing: 0) {
+            fact(isSunset ? "Golden from" : "Golden until", time(isSunset ? -60 : 60))
+            if colorful {
+                fact("Best color", time(isSunset ? 15 : -15))
+            } else if let daylight = daylightSpan(event) {
+                fact("Daylight", daylight)
             }
-            .padding(.vertical, 13)
-            hairline.opacity(0.7)
-            HStack(spacing: 0) {
-                stat("Golden hour", goldenValue)
-                statDivider
-                stat("Daylight", daylightSpan(event) ?? "—")
-            }
-            .padding(.vertical, 13)
+            fact("Face", compass(azimuth))
         }
-        .overlay(alignment: .top) { hairline }
-        .overlay(alignment: .bottom) { hairline }
+        .padding(.horizontal, 14)
     }
 
-    private func stat(_ label: String, _ value: String) -> some View {
-        VStack(spacing: 4) {
-            Text(label)
-                .font(.serif(.caption))
-                .foregroundStyle(.white.opacity(0.65))
-            Text(value)
-                .font(.serif(.headline))
-                .foregroundStyle(.white.opacity(0.95))
-                .lineLimit(1)
+    /// The forecast the verdict was made from.
+    private func conditions(_ event: SunEvent, _ rating: SunQuality.Rating) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            CardLabel(systemImage: "cloud", title: "The Sky at \(event.kind.rawValue)")
+                .padding(.horizontal, 24)
+            Group {
+                HStack(alignment: .top, spacing: 0) {
+                    fact("High cloud", Fmt.percent(rating.cloudHigh))
+                    fact("Mid cloud", Fmt.percent(rating.cloudMid))
+                    fact("Low cloud", Fmt.percent(rating.cloudLow))
+                }
+                HStack(alignment: .top, spacing: 0) {
+                    fact("Rain", Fmt.percent(Double(rating.rainRisk)))
+                    fact("Humidity", Fmt.percent(rating.humidity))
+                    if let visibility = rating.visibility {
+                        fact("Visibility", Fmt.visibility(visibility, unit: unit))
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            Text("High cloud catches the color. Low cloud hides it.")
+                .font(.serif(.footnote, italic: true))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(maxWidth: .infinity)
         }
+    }
+
+    private func fact(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 3) {
+            Text(label)
+                .font(.serif(.footnote))
+                .foregroundStyle(.white.opacity(0.7))
+            Text(value)
+                .font(.serif(.title3))
+                .foregroundStyle(.white)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .combine)
     }
 
-    private var statDivider: some View {
-        Rectangle()
-            .fill(.white.opacity(0.22))
-            .frame(width: 0.6, height: 30)
-    }
-
-    private var hairline: some View {
-        Rectangle()
-            .fill(.white.opacity(0.22))
-            .frame(height: 0.6)
+    private func compass(_ degrees: Double) -> String {
+        let names = ["North", "Northeast", "East", "Southeast", "South", "Southwest", "West", "Northwest"]
+        return names[Int((degrees / 45).rounded()) % 8]
     }
 
     /// "13h 12m" for the event's own day, when the daily window covers it.
@@ -300,141 +299,61 @@ struct SunEventsView: View {
         return "\(minutes / 60)h \(minutes % 60)m"
     }
 
-    // MARK: - The sky, itemized
-
-    /// The evidence behind the verdict: a quiet ledger, not a dashboard.
-    private func skyTable(_ event: SunEvent, _ rating: SunQuality.Rating) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("The sky at \(Fmt.time(event.date, timezone: timezone))")
-                .font(.serif(.footnote, italic: true))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.bottom, 10)
-
-            tableRow("High cloud", Fmt.percent(rating.cloudHigh), note: "the canvas")
-            tableRow("Mid cloud", Fmt.percent(rating.cloudMid))
-            tableRow("Low cloud", Fmt.percent(rating.cloudLow), note: "the wall")
-            if let visibility = rating.visibility {
-                tableRow("Visibility", Fmt.visibility(visibility, unit: unit))
-            }
-            tableRow("Humidity", Fmt.percent(rating.humidity))
-            tableRow("Rain chance", Fmt.percent(Double(rating.rainRisk)), isLast: true)
-        }
-    }
-
-    private func tableRow(_ label: String, _ value: String,
-                          note: String? = nil, isLast: Bool = false) -> some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(label)
-                    .font(.serif(.subheadline))
-                    .foregroundStyle(.white.opacity(0.85))
-                if let note {
-                    Text(note)
-                        .font(.serif(.caption, italic: true))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-                Spacer()
-                Text(value)
-                    .font(.serif(.subheadline, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.95))
-            }
-            .padding(.vertical, 9)
-            if !isLast {
-                hairline.opacity(0.55)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label), \(value)")
-    }
-
-    private var unratedNote: some View {
-        Text("The cloud layers needed to rate this one haven't arrived yet. Pull down on the main screen to refresh the forecast.")
-            .font(.serif(.subheadline, italic: true))
-            .foregroundStyle(.white.opacity(0.75))
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     // MARK: - The days ahead
 
+    /// The same strip the hours are on the main page. Tap one to turn to it.
     private var daysAhead: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("The days ahead")
-                .font(.serif(.footnote, italic: true))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.bottom, 6)
-
-            let listed = Array(events.prefix(10))
-            ForEach(listed) { event in
-                Button {
-                    Haptics.selection()
-                    selectedID = event.id
-                } label: {
-                    eventRow(event, isLast: event.id == listed.last?.id)
+        VStack(alignment: .leading, spacing: 14) {
+            CardLabel(systemImage: "calendar", title: "The Days Ahead")
+                .padding(.horizontal, 24)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 22) {
+                    ForEach(events.prefix(12)) { event in
+                        Button {
+                            Haptics.selection()
+                            selectedID = event.id
+                        } label: {
+                            eventColumn(event)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
             }
-
-            Text("Worth an early alarm when a sunrise reads Great or better.")
-                .font(.serif(.caption, italic: true))
-                .foregroundStyle(.white.opacity(0.6))
-                .padding(.top, 12)
+            .horizontalFadeEdges()
         }
     }
 
-    private func eventRow(_ event: SunEvent, isLast: Bool) -> some View {
+    private func eventColumn(_ event: SunEvent) -> some View {
         let isFeatured = event.id == featured?.id
-        return VStack(spacing: 0) {
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("\(dayLabel(event.date)) \(event.kind.rawValue.lowercased())")
-                        .font(.serif(.subheadline, weight: isFeatured ? .semibold : .regular))
-                        .foregroundStyle(.white.opacity(isFeatured ? 1 : 0.88))
-                    Text(event.rating.map {
-                            "\(Fmt.time(event.date, timezone: timezone)) · \($0.signature(voice))"
-                         } ?? Fmt.time(event.date, timezone: timezone))
-                        .font(.serif(.caption, italic: true))
-                        .foregroundStyle(.white.opacity(0.6))
-                }
-
-                Spacer()
-
-                if let rating = event.rating {
-                    Text(rating.tier.rawValue)
-                        .font(.serif(.caption, italic: true))
-                        .foregroundStyle(rating.tier.accent)
-                    Text("\(rating.score)")
-                        .font(.serif(.title3))
-                        .foregroundStyle(.white.opacity(isFeatured ? 1 : 0.9))
-                        .frame(minWidth: 34, alignment: .trailing)
-                } else {
-                    Text("—")
-                        .font(.serif(.title3))
-                        .foregroundStyle(.white.opacity(0.4))
-                }
-            }
-            .padding(.vertical, 10)
-            if !isLast {
-                hairline.opacity(0.55)
-            }
+        return VStack(spacing: 8) {
+            Text(Fmt.weekday(event.date, timezone: timezone))
+                .font(.serif(.subheadline, weight: .semibold))
+                .foregroundStyle(.white.opacity(isFeatured ? 1 : 0.8))
+            Image(systemName: event.kind.symbolName)
+                .symbolRenderingMode(.multicolor)
+                .font(.system(size: 20))
+                .frame(height: 26)
+            Text(event.rating.map { "\($0.score)" } ?? "–")
+                .font(.serif(.title2))
+                .foregroundStyle(.white)
+            Text(event.rating?.tier.rawValue ?? " ")
+                .font(.serif(size: 13, weight: .medium))
+                .foregroundStyle(event.rating?.tier.accent ?? .white)
+            Capsule().fill(.white).frame(width: 16, height: 1.5)
+                .opacity(isFeatured ? 1 : 0)
         }
+        .frame(minWidth: 46)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary(event))
+        .accessibilityAddTraits(isFeatured ? .isSelected : [])
     }
 
     private func accessibilitySummary(_ event: SunEvent) -> String {
         let when = "\(dayLabel(event.date)) \(event.kind.rawValue.lowercased()) at \(Fmt.time(event.date, timezone: timezone))"
         guard let rating = event.rating else { return "\(when), not yet rated" }
         return "\(when), rated \(rating.score) out of 100, \(rating.tier.rawValue)"
-    }
-
-    // MARK: - Footnote
-
-    private var methodFootnote: some View {
-        Text("Ratings weigh the cloud layers around each event: high and mid clouds catch color from below, low clouds block the horizon, and haze or rain mutes the show.")
-            .font(.serif(.caption))
-            .foregroundStyle(.white.opacity(0.5))
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Helpers
@@ -452,49 +371,122 @@ struct SunEventsView: View {
 
 // MARK: - The promised sky
 
-/// A full-bleed gradient of the sky the forecast expects: the score slides
-/// each band between an ashen "nothing doing" tone and the vivid version of
-/// itself, so a Spectacular evening glows before a single word is read.
-/// Sunset skies run coral into gold; sunrise skies run rose into pale honey.
-private struct SunSkyGradient: View {
-    let kind: SunEvent.Kind
-    let score: Int
+/// The sky the forecast has for the event, a few minutes to the bright side of
+/// the horizon: the main page's own cloud, the same one it will be showing when
+/// the time comes, over air whose color is worked out from the sun's angle and
+/// how hazy the hour will be (see `Atmosphere`).
+private struct SunSky: View {
+    let bundle: WeatherBundle
+    let event: SunEvent
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var picture: CGImage?
 
-    private var stops: [Gradient.Stop] {
-        // (muted, vivid) pairs, top → horizon.
-        let bands: [(UInt, UInt, Double)] = kind == .sunset
-            ? [(0x1E2742, 0x252041, 0.00),
-               (0x35415E, 0x59416E, 0.38),
-               (0x6B7689, 0xB05A64, 0.64),
-               (0x93999F, 0xE08052, 0.84),
-               (0xA9AAA8, 0xF6B168, 1.00)]
-            : [(0x232C49, 0x2C3157, 0.00),
-               (0x3A4560, 0x565277, 0.38),
-               (0x6F7889, 0xA96A85, 0.64),
-               (0x969BA1, 0xE0925E, 0.84),
-               (0xABACAB, 0xF6C579, 1.00)]
-        let t = min(max(Double(score) / 100, 0), 1)
-        return bands.map { muted, vivid, location in
-            Gradient.Stop(color: Color(hex: SkyPalette.mixHex(muted, vivid, t)),
-                          location: location)
+    private var isSunset: Bool { event.kind == .sunset }
+
+    private var hour: HourPoint? {
+        bundle.hourly.min {
+            abs($0.date.timeIntervalSince(event.date)) < abs($1.date.timeIntervalSince(event.date))
         }
     }
 
-    var body: some View {
-        ZStack {
-            LinearGradient(gradient: Gradient(stops: stops),
-                           startPoint: .top, endPoint: .bottom)
+    /// How thick the air is, from how far you'll be able to see and how damp
+    /// it is. Air that has just been rained on is the cleanest there is.
+    private var haze: Double {
+        if let rating = event.rating, rating.clearing >= 0.5 { return 1.2 }
+        let sight = (event.rating?.visibility ?? hour?.visibility ?? 20_000) / 1000
+        let humidity = event.rating?.humidity ?? hour?.humidity ?? 60
+        let fromSight = 1.6 * min(max(20 / max(sight, 1), 1), 6)
+        let thick = fromSight + 1.8 * min(max((humidity - 60) / 35, 0), 1)
+        return (thick * 10).rounded() / 10
+    }
 
-            // The sun's afterglow pooling at the horizon, brighter the better
-            // the forecast: an ellipse of warm light melting upward.
-            GeometryReader { geo in
-                Ellipse()
-                    .fill(Color(hex: kind == .sunset ? 0xFFCE8A : 0xFFE0A3))
-                    .frame(width: geo.size.width * 1.6, height: geo.size.height * 0.5)
-                    .position(x: geo.size.width / 2, y: geo.size.height * 1.05)
-                    .blur(radius: 70)
-                    .opacity(0.05 + 0.30 * Double(score) / 100)
+    /// The condition as the main page would name it. When it's dry, the cloud
+    /// layers decide rather than the hour's code: a code calls any sheet of
+    /// high cloud overcast, and that sheet is the very thing that lights up.
+    private var code: Int {
+        let code = hour?.code ?? bundle.today(at: event.date)?.code ?? 1
+        guard let rating = event.rating, code <= 3 || rating.clearing >= 0.5 else { return code }
+        let cover = max(rating.cloudHigh, rating.cloudMid, rating.cloudLow)
+        if cover < 12 { return 0 }
+        if cover < 30 { return 1 }
+        return max(rating.cloudLow, rating.cloudMid) >= 80 ? 3 : 2
+    }
+
+    private var now: Date { event.date.addingTimeInterval(isSunset ? -8 * 60 : 8 * 60) }
+    private var sunrise: Date? { bundle.today(at: event.date)?.sunrise ?? (isSunset ? nil : event.date) }
+    private var sunset: Date? { bundle.today(at: event.date)?.sunset ?? (isSunset ? event.date : nil) }
+
+    /// Exactly the scene the main page would make of that hour.
+    private var scene: SkyScene {
+        let rating = event.rating
+        // The layers as rated, so what is drawn is what the page says is there.
+        var layers = hour
+        if let rating {
+            layers?.cloudCoverHigh = rating.cloudHigh
+            layers?.cloudCoverMid = rating.cloudMid
+            layers?.cloudCoverLow = rating.cloudLow
+        }
+        let reading = CurrentWeather(
+            date: now, temperature: 60, apparentTemperature: 60, code: code, isDay: true,
+            humidity: hour?.humidity ?? 60, precipitation: 0,
+            cloudCover: layers?.cloudCoverTotal ?? 40, pressure: 1013,
+            windSpeed: hour?.windSpeed ?? 6, windGust: 0, windDirection: hour?.windDirection ?? 250,
+            uvIndex: nil, visibility: rating?.visibility ?? hour?.visibility, dewPoint: nil)
+        var scene = SkyScene.make(current: reading, hour: layers, placeID: bundle.place.id,
+                                  speedUnit: .mph, precipInInches: false,
+                                  now: now, sunrise: sunrise, sunset: sunset)
+        // Under a closed deck no sunlight gets in to warm it: it just goes gray.
+        let closed = SunEstimate.smooth(0.62, 0.92, scene.coverage)
+        scene.lit = SkyPalette.mixHex(scene.lit, 0x7F8896, closed)
+        scene.shade = SkyPalette.mixHex(scene.shade, 0x434B5A, closed)
+        return scene
+    }
+
+    private struct Request: Hashable {
+        var haze: Double
+        var sunX: Double
+    }
+
+    /// The last few, so turning between two events is instant.
+    @MainActor private static var made: [Request: CGImage] = [:]
+
+    var body: some View {
+        let scene = scene
+        let request = Request(haze: haze, sunX: isSunset ? 0.62 : 0.38)
+        // The same goes for the air above it.
+        let open = 1 - SunEstimate.smooth(0.62, 0.92, scene.coverage)
+
+        ZStack {
+            LinearGradient(colors: [Color(hex: 0x4A5364), Color(hex: 0x5E6776), Color(hex: 0x7A818C)],
+                           startPoint: .top, endPoint: .bottom)
+            if let picture = picture ?? Self.made[request] {
+                Image(decorative: picture, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .opacity(open)
+                    .transition(.opacity)
             }
+            FrameTimeline(fast: scene.hasFall, paused: reduceMotion) { date in
+                let t = date.timeIntervalSince(SkyWeatherLayer.epoch) + 40
+                SkyWeatherLayer(frame: SkyStage.Frame(scene: scene, travelX: scene.driftX * t,
+                                                      travelY: scene.driftY * t, push: scene.slant * t),
+                                date: date, still: false)
+            }
+            // The app's usual scrim, so words hold over the bright end.
+            LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.22)],
+                           startPoint: .center, endPoint: .bottom)
+        }
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+        .task(id: request) {
+            if let ready = Self.made[request] { picture = ready; return }
+            let made = await Task.detached(priority: .userInitiated) {
+                Atmosphere(haze: request.haze).picture(sunElevation: -0.4, sunX: request.sunX)
+            }.value
+            guard !Task.isCancelled, let made else { return }
+            if Self.made.count > 12 { Self.made.removeAll() }
+            Self.made[request] = made
+            withAnimation(.easeOut(duration: 0.35)) { picture = made }
         }
     }
 }

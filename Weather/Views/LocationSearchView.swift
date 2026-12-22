@@ -13,10 +13,9 @@ struct LocationSearchView: View {
     /// On the iPhone Duo the close button stands in the rail.
     @Environment(\.controlRailEdge) private var railEdge
 
-    @State private var query = ""
-    @State private var results: [Place] = []
-    @State private var isSearching = false
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
+    /// The weather in each saved place, as the wide layout's column shows it.
+    @State private var summaries = PlaceSummaries()
 
     // Sky derived from the current data, with safe fallbacks for a nil bundle.
     private var skyCondition: WeatherCondition {
@@ -39,7 +38,7 @@ struct LocationSearchView: View {
                 // instead of staying pinned above the list.
                 titleRow
 
-                if query.isEmpty {
+                if !search.isActive {
                     currentLocationButton
                     savedSection
                 } else {
@@ -61,9 +60,25 @@ struct LocationSearchView: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(.clear)
         .railItems(railEdge == nil ? [] : [.close { dismiss() }])
-        .onChange(of: query) { _, newValue in
-            scheduleSearch(newValue)
+        .task {
+            if let bundle = viewModel.bundle {
+                summaries.note(bundle, unit: viewModel.temperatureUnit)
+            }
+            await summaries.refresh(
+                places: viewModel.savedPlaces,
+                units: WeatherCache.Units(temperature: viewModel.temperatureUnit,
+                                          speed: viewModel.speedUnit,
+                                          precip: viewModel.precipUnit,
+                                          source: viewModel.effectiveSource),
+                snapshotMaxAge: TimeInterval(viewModel.refreshMinutes * 60))
         }
+    }
+
+    private func pick(_ place: Place) {
+        Haptics.tap()
+        // Away at once; the page says it's loading.
+        dismiss()
+        Task { await viewModel.select(place) }
     }
 
     // MARK: - Title, top bar (close) and bottom search
@@ -117,17 +132,21 @@ struct LocationSearchView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.55))
 
-            TextField("", text: $query,
-                      prompt: Text("Search for a city or airport")
+            TextField("", text: $search.query,
+                      prompt: Text("City, airport, park or postcode")
                         .foregroundStyle(.white.opacity(0.45)))
                 .foregroundStyle(.white)
                 .autocorrectionDisabled()
                 .wordsAutocapitalization()
                 .submitLabel(.search)
+                .onSubmit {
+                    if let first = search.hits.first { pick(first.place) }
+                    else { search.schedule(immediately: true) }
+                }
 
-            if !query.isEmpty {
+            if !search.query.isEmpty {
                 Button {
-                    query = ""
+                    search.clear()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.5))
@@ -152,6 +171,7 @@ struct LocationSearchView: View {
                 }
             } label: {
                 Label("Use Current Location", systemImage: "location.fill")
+                    .font(.serif(.body, weight: .medium))
                     .foregroundStyle(.white)
             }
             .listRowBackground(rowBackground)
@@ -162,19 +182,31 @@ struct LocationSearchView: View {
     private var savedSection: some View {
         Section {
             if viewModel.savedPlaces.isEmpty {
-                Text("Search above to add a location.")
+                Text("Search below to add a location.")
                     .foregroundStyle(.white.opacity(0.6))
-                    .font(.subheadline)
+                    .font(.serif(.body))
                     .listRowBackground(rowBackground)
             }
             ForEach(viewModel.savedPlaces) { place in
                 Button {
-                    Haptics.tap()
-                    // Away at once; the page says it's loading.
-                    dismiss()
-                    Task { await viewModel.select(place) }
+                    pick(place)
                 } label: {
-                    placeRow(place)
+                    let summary = summaries.summary(for: place)
+                    placeRow(place) {
+                        if let summary {
+                            Image(systemName: summary.condition.symbolName)
+                                .symbolRenderingMode(.multicolor)
+                                .font(.system(size: 18))
+                        } else {
+                            rowSymbol("mappin")
+                        }
+                    } trailing: {
+                        if let summary {
+                            Text(Fmt.tempDegree(summary.temperature))
+                                .font(.serif(.title2))
+                                .foregroundStyle(.white)
+                        }
+                    }
                 }
                 .listRowBackground(rowBackground)
                 .listRowSeparatorTint(.white.opacity(0.12))
@@ -193,29 +225,36 @@ struct LocationSearchView: View {
             }
         } header: {
             Text("My Locations")
+                .font(.serif(.subheadline, weight: .medium))
                 .foregroundStyle(.white.opacity(0.6))
         }
     }
 
     private var resultsSection: some View {
         Section {
-            if isSearching && results.isEmpty {
+            if search.status == .searching && search.hits.isEmpty {
                 HazeSpinnerLabel(text: "Searching…")
                     .listRowBackground(rowBackground)
-            } else if results.isEmpty {
-                Text("No matches found.")
+            } else if search.hits.isEmpty {
+                Text(search.emptyMessage)
                     .foregroundStyle(.white.opacity(0.6))
                     .font(.subheadline)
                     .listRowBackground(rowBackground)
             }
-            ForEach(results) { place in
+            ForEach(search.hits) { hit in
                 Button {
-                    Haptics.tap()
-                    // Away at once; the page says it's loading.
-                    dismiss()
-                    Task { await viewModel.select(place) }
+                    pick(hit.place)
                 } label: {
-                    placeRow(place)
+                    placeRow(hit.place) {
+                        rowSymbol(hit.kind.symbol)
+                    } trailing: {
+                        if viewModel.isSaved(hit.place) {
+                            Image(systemName: "checkmark")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(.white)
+                                .accessibilityLabel("Saved")
+                        }
+                    }
                 }
                 .listRowBackground(rowBackground)
                 .listRowSeparatorTint(.white.opacity(0.12))
@@ -223,10 +262,20 @@ struct LocationSearchView: View {
         }
     }
 
-    private func placeRow(_ place: Place) -> some View {
+    private func rowSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 16))
+            .foregroundStyle(.white.opacity(0.6))
+    }
+
+    private func placeRow<Leading: View, Trailing: View>(
+        _ place: Place, @ViewBuilder leading: () -> Leading,
+        @ViewBuilder trailing: () -> Trailing
+    ) -> some View {
         HStack(spacing: 12) {
-            Text(place.flag.isEmpty ? "📍" : place.flag)
-                .font(.title3)
+            leading()
+                .frame(width: 30)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(place.name)
                     .font(.serif(.body, weight: .medium))
@@ -238,30 +287,8 @@ struct LocationSearchView: View {
                 }
             }
             Spacer()
-            if viewModel.isSaved(place) {
-                Image(systemName: "checkmark")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-            }
+            trailing()
         }
-    }
-
-    private func scheduleSearch(_ text: String) {
-        searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else {
-            results = []
-            isSearching = false
-            return
-        }
-        isSearching = true
-        searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
-            let found = await viewModel.search(trimmed)
-            guard !Task.isCancelled else { return }
-            results = found
-            isSearching = false
-        }
+        .contentShape(Rectangle())
     }
 }

@@ -15,14 +15,8 @@ struct MacSidebar: View {
     let summaries: PlaceSummaries
     @Bindable var windows: MacWindows
 
-    @State private var query = ""
-    @State private var results: [Place] = []
-    @State private var isSearching = false
-    @State private var searchTask: Task<Void, Never>?
+    @State private var search = PlaceSearch()
     @FocusState private var searchFocused: Bool
-
-    private var trimmedQuery: String { query.trimmingCharacters(in: .whitespaces) }
-    private var showsResults: Bool { trimmedQuery.count >= 2 }
 
     private var selected: SidebarItem? {
         if viewModel.isShowingDeviceLocation { return .currentLocation }
@@ -41,7 +35,7 @@ struct MacSidebar: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if showsResults {
+                    if search.isActive {
                         resultRows
                     } else {
                         currentLocationRow
@@ -58,7 +52,6 @@ struct MacSidebar: View {
         .overlay(alignment: .trailing) {
             Rectangle().fill(.white.opacity(0.12)).frame(width: 0.6)
         }
-        .onChange(of: query) { _, newValue in scheduleSearch(newValue) }
         .onChange(of: windows.searchFocusRequest) { searchFocused = true }
         .onAppear {
             guard windows.wantsSearchFocus else { return }
@@ -77,7 +70,7 @@ struct MacSidebar: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.55))
 
-            TextField("", text: $query,
+            TextField("", text: $search.query,
                       prompt: Text("Search")
                         .foregroundStyle(.white.opacity(0.45)))
                 .textFieldStyle(.plain)
@@ -85,17 +78,17 @@ struct MacSidebar: View {
                 .foregroundStyle(.white)
                 .focused($searchFocused)
                 .onSubmit {
-                    if let first = results.first { pick(first) }
-                    else { scheduleSearch(query, immediately: true) }
+                    if let first = search.hits.first { pick(first.place) }
+                    else { search.schedule(immediately: true) }
                 }
                 .onEscape {
-                    query = ""
+                    search.clear()
                     searchFocused = false
                 }
 
-            if !query.isEmpty {
+            if !search.query.isEmpty {
                 Button {
-                    query = ""
+                    search.clear()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.white.opacity(0.5))
@@ -185,7 +178,7 @@ struct MacSidebar: View {
     @ViewBuilder
     private var resultRows: some View {
         sectionLabel("Results")
-        if isSearching && results.isEmpty {
+        if search.status == .searching && search.hits.isEmpty {
             HStack(spacing: 8) {
                 HazeSpinner(size: 22, ink: .white.opacity(0.7))
                 Text("Searching…")
@@ -194,24 +187,25 @@ struct MacSidebar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-        } else if results.isEmpty {
-            Text("No matches found.")
+        } else if search.hits.isEmpty {
+            Text(search.emptyMessage)
                 .font(.serif(.caption, italic: true))
                 .foregroundStyle(.white.opacity(0.6))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
         }
-        ForEach(Array(results.enumerated()), id: \.element.id) { index, place in
+        ForEach(Array(search.hits.enumerated()), id: \.element.id) { index, hit in
+            let place = hit.place
             Button {
                 pick(place)
             } label: {
                 SidebarRow(name: place.name, subtitle: place.subtitle, summary: nil,
                            isSelected: false,
-                           badge: .flag(place.flag),
+                           badge: .symbol(hit.kind.symbol),
                            isSaved: viewModel.isSaved(place))
             }
             .buttonStyle(.plain)
-            if index < results.count - 1 {
+            if index < search.hits.count - 1 {
                 hairline
             }
         }
@@ -238,8 +232,7 @@ struct MacSidebar: View {
 
     private func pick(_ place: Place) {
         Haptics.tap()
-        query = ""
-        results = []
+        search.clear()
         searchFocused = false
         Task { await viewModel.select(place) }
     }
@@ -255,25 +248,6 @@ struct MacSidebar: View {
             Task { await viewModel.useCurrentLocation() }
         }
     }
-
-    private func scheduleSearch(_ text: String, immediately: Bool = false) {
-        searchTask?.cancel()
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 2 else {
-            results = []
-            isSearching = false
-            return
-        }
-        isSearching = true
-        searchTask = Task {
-            if !immediately { try? await Task.sleep(for: .milliseconds(280)) }
-            guard !Task.isCancelled else { return }
-            let found = await viewModel.search(trimmed)
-            guard !Task.isCancelled else { return }
-            results = found
-            isSearching = false
-        }
-    }
 }
 
 // MARK: - Row
@@ -283,7 +257,8 @@ private struct SidebarRow: View {
         case none
         /// The ringed location glyph the iPhone's bottom bar wears.
         case location
-        case flag(String)
+        /// What a search result is: a town, an airport, a park.
+        case symbol(String)
     }
 
     let name: String
@@ -346,9 +321,10 @@ private struct SidebarRow: View {
                 .frame(width: 30, height: 30)
                 .hazeGlass(Circle())
                 .unlessLiquidGlass { $0.clipShape(Circle()) }
-        case .flag(let flag):
-            Text(flag.isEmpty ? "📍" : flag)
-                .font(.system(size: 17))
+        case .symbol(let name):
+            Image(systemName: name)
+                .font(.system(size: 15))
+                .foregroundStyle(.white.opacity(0.6))
         case .none:
             if let summary {
                 Image(systemName: summary.condition.symbolName)

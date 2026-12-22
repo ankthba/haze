@@ -104,7 +104,7 @@ struct DailyBriefTests {
         let text = DailyBrief.compose(bundle: makeBundle(now: now, temperature: 70,
                                                          high: 84, hourlyTemps: temps),
                                       nowcast: nil, now: now)
-        #expect(!text.contains("heading for"))
+        #expect(!text.contains("84°"))
     }
 
     @Test("Mentions the high while it is genuinely still ahead")
@@ -115,7 +115,6 @@ struct DailyBriefTests {
         let text = DailyBrief.compose(bundle: makeBundle(now: now, temperature: 62,
                                                          high: 84, hourlyTemps: temps),
                                       nowcast: nil, now: now)
-        #expect(text.contains("heading for"))
         #expect(text.contains("84°"))
     }
 
@@ -173,7 +172,7 @@ struct DailyBriefTests {
         let now = todayAt(9)
         let text = DailyBrief.compose(bundle: makeBundle(now: now, snowfall: 0),
                                       nowcast: nil, now: now)
-        #expect(!text.lowercased().contains("snow totals"))
+        #expect(!text.lowercased().contains("snow"))
     }
 
     @Test("A strong UV stretch is called out with its window")
@@ -216,6 +215,19 @@ struct DailyBriefTests {
         // "4.0 in" doesn't count as two sentences.
         let sentences = text.components(separatedBy: ". ").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         #expect(sentences.count <= 3)
+    }
+
+    @Test("Rain later says when it starts and when it stops")
+    func rainWindow() {
+        let now = todayAt(9)
+        var chances = Array(repeating: 5.0, count: 24)
+        for hour in 14...17 { chances[hour] = 80 }
+        for voice in [Voice.editorial, .whimsical] {
+            let text = DailyBrief.compose(bundle: makeBundle(now: now, rainChances: chances),
+                                          nowcast: nil, voice: voice, now: now)
+            #expect(text.contains(Fmt.hour(todayAt(14), timezone: tz)))
+            #expect(text.contains(Fmt.hour(todayAt(18), timezone: tz)))
+        }
     }
 
     @Test("Always produces something to read")

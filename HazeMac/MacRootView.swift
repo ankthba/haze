@@ -37,8 +37,13 @@ struct MacRootView: View {
     }
 
     /// Before the first forecast lands the window wears the app's day sky.
+    /// Where the sun is over a place whose forecast hasn't come yet.
+    private var waitingSun: (isUp: Bool, rise: Date?, set: Date?) {
+        LoadingSky.sun(at: Date(), over: viewModel.selectedPlace)
+    }
+
     private var skyCondition: WeatherCondition {
-        viewModel.bundle?.current.condition ?? WeatherCondition(code: 1, isDay: true)
+        viewModel.bundle?.current.condition ?? WeatherCondition(code: 0, isDay: waitingSun.isUp)
     }
 
     private var skyScene: SkyScene? {
@@ -59,8 +64,8 @@ struct MacRootView: View {
                 // a fold in the page rather than a seam between two apps.
                 SkyBackground(condition: skyCondition,
                               now: Date(),
-                              sunrise: viewModel.bundle?.today?.sunrise,
-                              sunset: viewModel.bundle?.today?.sunset,
+                              sunrise: viewModel.bundle == nil ? waitingSun.rise : viewModel.bundle?.today?.sunrise,
+                              sunset: viewModel.bundle == nil ? waitingSun.set : viewModel.bundle?.today?.sunset,
                               scene: skyScene, live: true,
                               hold: viewModel.bundle == nil)
 
@@ -305,6 +310,12 @@ struct MacRootView: View {
                             timezone: viewModel.bundle?.timezone ?? .current,
                             sky: viewModel.bundle)
         }
+        .hazeSheet(isPresented: $viewModel.showsWhatsNew) { close in
+            WhatsNewView(onClose: close)
+        }
+        .onChange(of: viewModel.bundle == nil, initial: true) { _, isNil in
+            if !isNil, windows.panel == nil, cards.card == nil { viewModel.offerWhatsNew() }
+        }
         // The cards themselves, over a blur of the whole window.
         .overlay { MacCardOverlay(presenter: cards) }
         // The iPhone Duo's rail, over even the cards: with one up it holds
@@ -347,7 +358,7 @@ struct MacRootView: View {
                        isOn: windows.panel == .radar) {
                 if viewModel.bundle != nil { windows.toggle(.radar) }
             }
-            RailButton(symbol: "gearshape", label: "Settings",
+            RailButton(symbol: "gearshape.fill", label: "Settings",
                        isOn: windows.panel == .settings) {
                 windows.toggle(.settings)
             }
@@ -385,6 +396,14 @@ struct MacRootView: View {
     /// toolchain older than the 27.1 SDK can't name the API, so it builds
     /// without it.
     private static func hinge(in geo: GeometryProxy) -> CGFloat? {
+        #if DEBUG
+        // `-hazeHinge`: the fold down the middle of the screen, for a
+        // simulator that reports none.
+        if ProcessInfo.processInfo.arguments.contains("-hazeHinge") {
+            let insets = geo.safeAreaInsets
+            return (geo.size.width + insets.leading + insets.trailing) / 2 - insets.leading
+        }
+        #endif
         #if canImport(SwiftUI, _version: 8.0.85)
         if #available(iOS 27.1, *) {
             let regions = geo.reservedRegions(kind: .division, options: .includeInactive)
@@ -421,7 +440,7 @@ struct MacRootView: View {
                     windows.requestSearchFocus()
                 }
             },
-            onFinish: { viewModel.hasOnboarded = true })
+            onFinish: viewModel.finishIntro)
     }
 }
 

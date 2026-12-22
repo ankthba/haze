@@ -87,7 +87,7 @@ struct ContentView: View {
             switch viewModel.phase {
             case .idle where viewModel.bundle == nil,
                  .loading where viewModel.bundle == nil:
-                LoadingView(source: viewModel.effectiveSource)
+                LoadingView(place: viewModel.selectedPlace)
             case .failed(let message) where viewModel.bundle == nil:
                 ErrorView(message: message) {
                     Task { await viewModel.bootstrap() }
@@ -105,6 +105,8 @@ struct ContentView: View {
                                       showSettings: showSettings,
                                       showRadar: showRadar,
                                       bottomInset: showsStatusBar ? 104 : 0)
+                            // Covered by a page with a sky of its own.
+                            .environment(\.weatherPaused, viewModel.showsWhatsNew)
 
                         if showsStatusBar {
                             BottomStatusBar(
@@ -141,7 +143,7 @@ struct ContentView: View {
                                value: viewModel.isShowingDeviceLocation)
                     .transition(.opacity)
                 } else {
-                    LoadingView(source: viewModel.effectiveSource)
+                    LoadingView(place: viewModel.selectedPlace)
                 }
             }
         }
@@ -163,7 +165,7 @@ struct ContentView: View {
                            label: "Precipitation radar") {
                     windows.panel = .radar
                 }
-                RailButton(symbol: "gearshape", label: "Settings") {
+                RailButton(symbol: "gearshape.fill", label: "Settings") {
                     windows.panel = .settings
                 }
                 if !items.isEmpty {
@@ -206,7 +208,7 @@ struct ContentView: View {
                     await viewModel.useCurrentLocation()
                 },
                 onChooseCity: { showSearch = true },
-                onFinish: { viewModel.hasOnboarded = true })
+                onFinish: viewModel.finishIntro)
         }
         .animation(.easeInOut(duration: 0.5), value: viewModel.bundle?.place.id)
         // Screenshot/automation hooks: land on a sheet once the forecast is up.
@@ -218,6 +220,7 @@ struct ContentView: View {
             guard !isNil else { return }
             let arguments = ProcessInfo.processInfo.arguments
             if arguments.contains("-openSunEvents") { windows.openSun(.sunset) }
+            if ProcessInfo.processInfo.arguments.contains("-openLocations") { showSearch = true }
             if arguments.contains("-openSettings") { windows.panel = .settings }
             if arguments.contains("-openRadar") { windows.panel = .radar }
         }
@@ -298,6 +301,18 @@ struct ContentView: View {
                             sky: viewModel.bundle)
                 .railSheetRoot()
         }
+        .onChange(of: viewModel.bundle == nil, initial: true) { _, isNil in
+            // Not over something already open (the radar, asked for by Siri):
+            // it keeps for the next launch.
+            if !isNil, windows.panel == nil, !showSearch, !windows.showSunEvents,
+               !windows.showAlerts, !isLeavingForWideLayout { viewModel.offerWhatsNew() }
+        }
+        .sheet(isPresented: Binding(
+            get: { viewModel.showsWhatsNew },
+            set: { if $0 || !isLeavingForWideLayout { viewModel.showsWhatsNew = $0 } })) {
+            WhatsNewView { viewModel.showsWhatsNew = false }
+                .railSheetRoot()
+        }
         .sheet(isPresented: $showSearch) {
             LocationSearchView(viewModel: viewModel)
                 .railSheetRoot()
@@ -357,54 +372,23 @@ struct ContentView: View {
 
 // MARK: - Loading
 
+/// The forecast page's own layout, waiting: the hero sits where
+/// `WeatherScreen` puts it.
 private struct LoadingView: View {
-    /// Which forecast the fetch is out for, so the credit at the foot names
-    /// it before the page does.
-    let source: ForecastSource
-
-    @State private var breathe = false
+    let place: Place?
+    @Environment(\.controlRailEdge) private var railEdge
 
     var body: some View {
-        ZStack {
-            // The app's own day sky, softened toward the horizon. The loading
-            // screen should feel like the first page of the magazine, not a
-            // separate app.
-            LinearGradient(
-                colors: [Color(hex: 0x3D86E6), Color(hex: 0x68A4E8), Color(hex: 0xBCD7F1)],
-                startPoint: .top, endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            VStack(spacing: 10) {
-                Spacer()
-
-                Text("Haze")
-                    .font(.displaySerif(size: 88))
-                    .foregroundStyle(.white)
-                    .opacity(breathe ? 1 : 0.82)
-                    .animation(UIPrefs.shared.reduceMotion
-                               ? nil
-                               : .easeInOut(duration: 1.6).repeatForever(autoreverses: true),
-                               value: breathe)
-
-                Text("Gathering the skies…")
-                    .font(.serif(.title3, italic: true))
-                    .foregroundStyle(.white.opacity(0.8))
-
-                HazeSpinner(size: 46, ink: .white.opacity(0.8))
-                    .padding(.top, 18)
-
-                Spacer()
-
-                Text(source.attributionLine)
-                    .font(.serif(.caption))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 18)
-            }
+        ZStack(alignment: .top) {
+            LoadingSky(place: place)
+            LoadingHero(place: place)
+                .padding(.horizontal, 22)
+                // Its own margin, the controls' row, and the 8 a safe-area
+                // inset adds below what it holds.
+                .padding(.top, 12 + (railEdge == nil ? 44 : 4) + 8)
         }
-        .onAppear { breathe = true }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .colorScheme(.dark)
     }
 }
 

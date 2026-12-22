@@ -141,21 +141,21 @@ struct WeatherScreen: View {
                     }
 
                     // Editorial share affordance: a colophon line, not chrome.
-                    ShareLink(item: ForecastShareCard(bundle: bundle),
+                    let page = ForecastShareCard(bundle: bundle, brief: briefText, scene: skyScene)
+                    ShareLink(item: page,
                               preview: SharePreview(
-                                "\(bundle.place.name): \(Fmt.tempDegree(bundle.current.temperature)), \(condition.description)")) {
+                                "\(bundle.place.name): \(Fmt.tempDegree(bundle.current.temperature)), \(condition.description)",
+                                image: page)) {
                         HStack(spacing: 7) {
                             Image(systemName: "square.and.arrow.up")
                                 .font(.system(size: 13, weight: .medium))
                             Text("Share today's page")
                                 .font(.serif(.subheadline, weight: .medium))
                         }
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 10)
-                        .background(
-                            Capsule().strokeBorder(.white.opacity(0.3), lineWidth: 0.8)
-                        )
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 22)
+                        .padding(.vertical, 13)
+                        .hazeGlass(Capsule(), frost: 0.14, interactive: true)
                         .contentShape(Capsule())
                     }
                     .simultaneousGesture(TapGesture().onEnded { Haptics.tap() })
@@ -282,6 +282,38 @@ struct WeatherScreen: View {
         // Keep the rain Live Activity in step with the nowcast while the app
         // is in front (starting one requires foreground anyway).
         .onAppear { syncRainActivity() }
+        #if DEBUG
+        // `-hazePlate "<minutes from sunset>,<cloud %>,<seed>,<width>,<height>,<code>"`:
+        // the app's own sky alone, in pixels, for the store's wide artwork.
+        .task {
+            guard let plate = UserDefaults.standard.string(forKey: "hazePlate") else { return }
+            for (i, one) in plate.split(separator: ";").enumerated() {
+                let n = one.split(separator: ",").map(String.init)
+                guard n.count >= 5, let minutes = Double(n[0]), let cloud = Double(n[1]),
+                      let width = Double(n[3]), let height = Double(n[4]) else { continue }
+                let rise = Date(timeIntervalSinceReferenceDate: 820_454_400), set = rise.addingTimeInterval(12 * 3600)
+                let now = set.addingTimeInterval(minutes * 60), code = n.count > 5 ? Int(n[5]) ?? 2 : 2
+                let reading = CurrentWeather(
+                    date: now, temperature: 60, apparentTemperature: 60, code: code, isDay: minutes < 0,
+                    humidity: 60, precipitation: code > 50 ? 4 : 0, cloudCover: cloud, pressure: 1013, windSpeed: 6, windGust: 8,
+                    windDirection: 250, uvIndex: nil, visibility: nil, dewPoint: nil)
+                let scene = SkyScene.make(current: reading, hour: nil, placeID: n[2], speedUnit: .mph,
+                                          precipInInches: false, now: now, sunrise: rise, sunset: set)
+                let sky = SkyBackground(condition: WeatherCondition(code: code, isDay: minutes < 0), now: now,
+                                        sunrise: rise, sunset: set, scene: scene, bare: true)
+                let renderer = ImageRenderer(content: sky.frame(width: width / 3, height: height / 3))
+                renderer.scale = 3
+                renderer.isOpaque = true
+                try? renderer.uiImage?.pngData()?.write(to: URL.documentsDirectory.appending(path: "plate\(i).png"))
+            }
+        }
+        // `-hazeShareCard`: writes the shared page to Documents to be looked at.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-hazeShareCard") else { return }
+            let page = ForecastShareCard(bundle: bundle, brief: briefText, scene: skyScene)
+            try? page.renderPNG().write(to: URL.documentsDirectory.appending(path: "share.png"))
+        }
+        #endif
         .onChange(of: bundle.fetchedAt) { syncRainActivity() }
         .sheet(item: $selectedDay) { day in
             DayDetailView(day: day,
@@ -439,7 +471,7 @@ struct WeatherScreen: View {
                 Button {
                     showSettings = true
                 } label: {
-                    Image(systemName: "thermometer.variable.and.figure")
+                    Image(systemName: "gearshape.fill")
                         .font(.system(size: 18, weight: .semibold))
                         .frame(width: 38, height: 38)
                 }

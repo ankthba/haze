@@ -170,14 +170,20 @@ static float snowSheet(float2 pos, float2 wander, float t, float z, float amount
         p -= drift * 1.6;                       // high cloud moves faster
         float ang = look.x * 0.05;
         float2 q = float2(cos(ang) * p.x - sin(ang) * p.y, sin(ang) * p.x + cos(ang) * p.y);
-        q = float2(q.x * 0.45, q.y * 1.9);             // stretched into streaks
-        float2 w = float2(fbm(q * 0.8 + 2.0, 3), fbm(q * 0.8 + 9.0, 3)) - 0.5;
-        float n = fbm(q + w * 1.4, 5) * 0.75 + fbm(float2(q.x * 0.5, q.y * 5.0) + w, 3) * 0.25;
-        float threshold = mix(0.62, 0.30, cirrus);
-        float veil = smoothstep(threshold, threshold + 0.30, n);
+        // The wind up there curls, so the strands do: they are combed along
+        // it only a little, then bent a long way by a broad slow swirl. (Combed
+        // hard and left unbent, they came out as straight parallel bands.)
+        float2 w = float2(fbm(p * 0.62 + 2.0, 3), fbm(p * 0.62 + 9.0, 3)) - 0.5;
+        float patches = fbm(p * 0.85 + w * 1.6 + 4.0, 3);
+        float strands = fbm(float2(q.x * 0.95, q.y * 2.1) + w * 3.4, 5);
+        float n = patches * 0.52 + strands * 0.48;
+        float threshold = mix(0.56, 0.28, cirrus);
+        float veil = smoothstep(threshold, threshold + 0.28, n);
+        // Fine fibre inside the body of it, most where it is thickest.
+        veil *= 0.72 + 0.56 * smoothstep(0.30, 0.68, strands);
         float3 c = mix(float3(shade.rgb), float3(lit.rgb), 0.82);
         c = mix(c, float3(lit.rgb), exp(-lightDistance * 2.5) * 0.6);
-        over(rgb, alpha, c, veil * mix(0.30, 0.62, cirrus) * smoothstep(0.0, 0.40, elevation));
+        over(rgb, alpha, c, saturate(veil) * mix(0.34, 0.70, cirrus) * smoothstep(0.0, 0.40, elevation));
     }
 
     // Sheet lightning timing, shared by the cloud glow and the bolt.

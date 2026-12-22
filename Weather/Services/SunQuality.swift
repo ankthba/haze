@@ -54,6 +54,8 @@ nonisolated enum SunQuality {
         let humidity: Double
         /// Metres, when the model provides it.
         let visibility: Double?
+        /// How much this is a storm clearing out in time for the sun, 0…1.
+        var clearing: Double = 0
 
         var tier: Tier { Tier(score: score) }
 
@@ -61,13 +63,14 @@ nonisolated enum SunQuality {
         /// behind the score, for list rows. Checked worst-news-first.
         func signature(_ voice: Voice = .editorial) -> String {
             let deck = min(cloudHigh + cloudMid * 0.5, 100)
-            if rainRisk >= 50 { return voice.pick("rain likely", whimsy: "rain has other plans") }
-            if cloudLow >= 60 { return voice.pick("walled horizon", whimsy: "clouds in the doorway") }
-            if deck > 78 { return voice.pick("heavy sheet", whimsy: "one big gray lid") }
-            if clarity < 55 { return voice.pick("hazy air", whimsy: "a hazy hush") }
-            if deck < 12 { return voice.pick("bare sky", whimsy: "nothing to light up") }
-            if canvas >= 80 { return voice.pick("well-set clouds", whimsy: "clouds set just so") }
-            return voice.pick("mixed sky", whimsy: "a little of everything")
+            if clearing >= 0.5 { return voice.pick("clearing after rain", whimsy: "the storm's encore") }
+            if rainRisk >= 50 { return voice.pick("rain likely", whimsy: "rain got there first") }
+            if cloudLow >= 60 { return voice.pick("low cloud in the way", whimsy: "cloud in the front row") }
+            if deck > 78 { return voice.pick("solid cloud", whimsy: "one very large cloud") }
+            if clarity < 55 { return voice.pick("hazy", whimsy: "a bit smudged") }
+            if deck < 12 { return voice.pick("clear sky", whimsy: "nothing to light up") }
+            if canvas >= 80 { return voice.pick("good cloud for color", whimsy: "clouds in position") }
+            return voice.pick("mixed cloud", whimsy: "could go either way")
         }
     }
 
@@ -92,20 +95,20 @@ nonisolated enum SunQuality {
         func blurb(_ voice: Voice = .editorial) -> String {
             switch self {
             case .poor:
-                return voice.pick("Cloud or rain will likely smother the color.",
-                                  whimsy: "Cloud and rain are keeping this one to themselves.")
+                return voice.pick("Cloud or rain will probably hide it.",
+                                  whimsy: "The sun is keeping this one to itself.")
             case .fair:
-                return voice.pick("A quiet sky, soft light, little drama.",
-                                  whimsy: "A soft, quiet sky. Pretty, in a small way.")
+                return voice.pick("Soft light, not much color.",
+                                  whimsy: "Pleasant, but don't run.")
             case .good:
-                return voice.pick("Some color is likely along the horizon.",
-                                  whimsy: "A little color should turn up along the horizon.")
+                return voice.pick("Some color is likely near the horizon.",
+                                  whimsy: "Worth a look out of the window.")
             case .great:
-                return voice.pick("Clouds are set up to catch real color.",
-                                  whimsy: "The clouds are lined up and waiting for the light.")
+                return voice.pick("The cloud is well placed to catch real color.",
+                                  whimsy: "Worth going outside for.")
             case .spectacular:
-                return voice.pick("A painted sky is on the cards. Go look.",
-                                  whimsy: "The sky is going all out. Go and see.")
+                return voice.pick("About as good as it gets. Go and look.",
+                                  whimsy: "Drop everything and look up.")
             }
         }
     }
@@ -239,13 +242,56 @@ nonisolated enum SunQuality {
         if low >= 80 { score = min(score, 18) }
         if precipProb >= 80 { score = min(score, 25) }
 
+        let storm = clearingStorm(at: date, in: bundle)
+        if storm.score > score { score += (storm.score - score) * storm.clearing }
+
         return Rating(score: Int(score.rounded()),
                       canvas: Int(canvas.rounded()),
                       horizon: Int(horizon.rounded()),
                       clarity: Int(clarity.rounded()),
                       rainRisk: Int(precipProb.rounded()),
                       cloudHigh: high, cloudMid: mid, cloudLow: low,
-                      humidity: humidity, visibility: visibility)
+                      humidity: humidity, visibility: visibility,
+                      clearing: storm.clearing)
+    }
+
+    /// The dramatic ones. Rain through the afternoon that is gone by sunset
+    /// leaves broken cloud overhead, a gap low down where the light gets in,
+    /// and air it has just washed. The averages above can't see that: they
+    /// smear the storm over the evening that follows, and mark it down for
+    /// rain that has stopped, for damp that isn't haze, and for the heavy
+    /// cloud that is about to light up. So this looks at the sky before the
+    /// event and the sky at it separately. It fades in with each condition, so
+    /// a wobble in the forecast moves the score rather than flipping it.
+    private static func clearingStorm(at date: Date, in bundle: WeatherBundle)
+        -> (clearing: Double, score: Double) {
+        func hours(_ range: ClosedRange<Double>) -> [HourPoint] {
+            bundle.hourly.filter { range.contains($0.date.timeIntervalSince(date) / 60) }
+        }
+        let before = hours(-300 ... -60), during = hours(-50 ... 70)
+        guard let wettest = before.map(\.precipitationProbability).max(), !during.isEmpty else { return (0, 0) }
+        func average(_ value: (HourPoint) -> Double?) -> Double? {
+            let values = during.compactMap(value)
+            return values.isEmpty ? nil : values.reduce(0, +) / Double(values.count)
+        }
+        guard let high = average({ $0.cloudCoverHigh }), let mid = average({ $0.cloudCoverMid }),
+              let low = average({ $0.cloudCoverLow }) else { return (0, 0) }
+        let rain = average { $0.precipitationProbability } ?? 0
+        let deck = min(high + mid * 0.5, 100)
+
+        let rained = ramp(wettest, points: [(35, 0), (65, 1)])
+        let stopped = ramp(rain, points: [(20, 1), (50, 0)])
+        let gap = ramp(low, points: [(35, 1), (75, 0)])
+        let overhead = ramp(deck, points: [(15, 0), (40, 1)])
+        // Mist rising off wet ground hides everything, however clean it is.
+        let clear = average { $0.visibility }.map { ramp($0, points: [(3_000, 0), (9_000, 1)]) } ?? 1
+        let clearing = rained * stopped * gap * overhead * clear
+
+        // Even a solid sheet will do here: it is the storm's back edge, lit
+        // from below through the gap behind it.
+        let canvas = ramp(deck, points: [(15, 72), (40, 100), (75, 100), (100, 86)])
+        let horizon = ramp(low, points: [(0, 100), (30, 97), (55, 78), (75, 45)])
+        return (clearing, canvas * horizon / 100 * (100 - rain * 0.4) / 100)
     }
 
     // MARK: - Narrative
@@ -266,44 +312,45 @@ nonisolated enum SunQuality {
         let sunset = kind == .sunset
 
         let verdict: String
-        switch rating.tier {
-        case .spectacular:
-            verdict = sunset
-                ? voice.pick("The sky is set up for something special this evening, with a broken deck of high cloud ready to catch fire as the sun slips under.",
-                             whimsy: "Tonight the sky is going all out, with a broken deck of high cloud waiting to catch fire as the sun slips under.")
-                : voice.pick("The sky is set up for something special, with a broken deck of high cloud ready to catch first light and burn.",
-                             whimsy: "The sky is going all out, with a broken deck of high cloud waiting to take the first light and glow.")
-        case .great:
-            verdict = sunset
-                ? voice.pick("The clouds are arranged kindly tonight; expect real color climbing off the horizon.",
-                             whimsy: "The clouds have lined themselves up beautifully tonight, so expect real color climbing off the horizon.")
-                : voice.pick("The clouds are arranged kindly for the morning; expect real color before the sun clears the horizon.",
-                             whimsy: "The clouds have lined themselves up beautifully for the morning, so expect real color before the sun clears the horizon.")
-        case .good:
-            verdict = deck < 15
-                ? voice.pick("A clean, quiet sky. Expect a soft amber glow rather than fireworks.",
-                             whimsy: "A clean, quiet sky. A soft amber glow, no fireworks.")
-                : voice.pick("Some color is likely, with patches of high cloud warming as the light comes in low.",
-                             whimsy: "Some color is likely, with patches of high cloud ready to catch the low light.")
-        case .fair:
-            verdict = rating.cloudLow >= 45
-                ? voice.pick("Low cloud sits along the horizon, so most of the show will happen behind it.",
-                             whimsy: "Low cloud has settled along the horizon, so most of the show happens behind it.")
-                : voice.pick("A muted sky, with little up there for the light to work with.",
-                             whimsy: "A gentle, muted sky, with not much up there for the light to play with.")
-        case .poor:
-            if rating.rainRisk >= 50 {
-                verdict = sunset
-                    ? voice.pick("Rain is likely around sunset; the light will go quietly.",
-                                 whimsy: "Rain is likely around sunset, so the light will slip away quietly.")
-                    : voice.pick("Rain is likely around sunrise; the day will arrive quietly.",
-                                 whimsy: "Rain is likely around sunrise, so the day will let itself in quietly.")
-            } else {
-                verdict = sunset
-                    ? voice.pick("An overcast lid tonight; the sun will slip away unseen.",
-                                 whimsy: "A gray lid tonight, so the sun will slip out the back way.")
-                    : voice.pick("An overcast lid this morning; the sun will arrive unseen.",
-                                 whimsy: "A gray lid this morning, so the sun will let itself in unseen.")
+        if rating.clearing >= 0.5, rating.score >= 45 {
+            verdict = voice.pick(
+                "Rain clears out ahead of \(sunset ? "sunset" : "sunrise"), leaving broken cloud and clean air. That's how the dramatic ones happen.",
+                whimsy: "The storm is leaving just in time, and it does like to make an exit.")
+        } else {
+            switch rating.tier {
+            case .spectacular:
+                verdict = voice.pick(
+                    "High, broken cloud over a clear horizon is about as good as a \(sunset ? "sunset" : "sunrise") gets.",
+                    whimsy: sunset ? "Cancel something, because this one is showing off."
+                                   : "Set the alarm and don't argue with it, because this one is showing off.")
+            case .great:
+                verdict = voice.pick("There's enough cloud to catch the light, and a gap for the sun to reach it.",
+                                     whimsy: "The clouds have good seats and the sun has a clear run at them.")
+            case .good:
+                verdict = deck < 15
+                    ? voice.pick("A clear sky, so a simple amber glow without much color above it.",
+                                 whimsy: "No clouds to paint on, so the sun is working in plain amber.")
+                    : voice.pick("Some color is likely where the light catches the higher cloud.",
+                                 whimsy: sunset ? "Some pink is likely, though nothing you'd skip dinner for."
+                                                : "Some pink is likely, though nothing you'd wake the neighbors for.")
+            case .fair:
+                verdict = rating.cloudLow >= 45
+                    ? voice.pick("Low cloud on the horizon will hide most of it.",
+                                 whimsy: "Low cloud has parked right in front of the good part.")
+                    : voice.pick("A muted one, with little up there for the light to catch.",
+                                 whimsy: sunset ? "It gets dark, and that's about the whole show."
+                                                : "It gets light, and that's about the whole show.")
+            case .poor:
+                if rating.rainRisk >= 50 {
+                    verdict = sunset
+                        ? voice.pick("Rain is likely around sunset, so don't expect to see it.",
+                                     whimsy: "Rain is likely around sunset, so the sun is leaving by the back door.")
+                        : voice.pick("Rain is likely around sunrise, so don't expect to see it.",
+                                     whimsy: "Rain is likely around sunrise, so the sun is coming in by the back door.")
+                } else {
+                    verdict = voice.pick("Thick cloud, so the sun will \(sunset ? "set" : "rise") out of sight.",
+                                         whimsy: "It's happening behind a very large cloud, so you'll have to take our word for it.")
+                }
             }
         }
 
@@ -311,32 +358,34 @@ nonisolated enum SunQuality {
         switch rating.tier {
         case .great, .spectacular:
             timing = sunset
-                ? voice.pick("The best of it usually lands ten to twenty minutes after \(time), so stay a while.",
-                             whimsy: "The best of it usually lands ten to twenty minutes after \(time), so linger a while.")
-                : voice.pick("Worth the early alarm. The color peaks in the minutes before \(time).",
-                             whimsy: "Worth the early alarm. The color gathers in the minutes before \(time).")
+                ? voice.pick("The color usually peaks ten to twenty minutes after the sun goes down.",
+                             whimsy: "Stay ten to twenty minutes past \(time), because the encore beats the show.")
+                : voice.pick("The color peaks in the minutes before the sun comes up.",
+                             whimsy: "Be out there before \(time), since the best of it doesn't wait.")
         case .good:
             timing = sunset
-                ? voice.pick("Golden hour runs the hour before \(time).",
-                             whimsy: "Golden hour runs the hour before \(time), and it's the good bit.")
-                : voice.pick("First light starts warming the sky well before \(time).",
-                             whimsy: "The sky starts warming well before \(time), gently at first.")
+                ? voice.pick("Golden hour starts about an hour before \(time).",
+                             whimsy: "Golden hour starts about an hour before \(time), when everyone looks good.")
+                : voice.pick("The sky starts to warm well before \(time).",
+                             whimsy: "The sky warms up well before \(time), unlike most of us.")
         case .fair, .poor:
             timing = nil
         }
 
         var garnish: String?
         if rating.tier != .poor {
-            if rating.clarity >= 88 {
-                garnish = voice.pick("The air is clean, so whatever color arrives will carry.",
-                                     whimsy: "The air is clear, so every bit of color will carry.")
+            if rating.clearing >= 0.5 {
+                // The verdict has already said the air is clean.
+            } else if rating.clarity >= 88 {
+                garnish = voice.pick("The air is clear, so any color will be sharp.",
+                                     whimsy: "The air is clear, so any color comes at full strength.")
             } else if rating.clarity < 60 {
-                garnish = voice.pick("Haze will soften whatever color arrives.",
-                                     whimsy: "Haze will soften the color into something gentler.")
+                garnish = voice.pick("Haze will soften it.", whimsy: "Haze will smudge it a little, in a nice way.")
             }
         }
 
         return [verdict, timing, garnish].compactMap { $0 }.joined(separator: " ")
+            .replacingOccurrences(of: "'", with: "\u{2019}")
     }
 
     /// Piecewise-linear interpolation through (input, output) points, clamped

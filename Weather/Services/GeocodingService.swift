@@ -16,7 +16,8 @@ nonisolated struct GeocodingService {
         return URLSession(configuration: config)
     }()
 
-    func search(_ query: String) async throws -> [Place] {
+    /// A town and how many people live there, where that's known.
+    func search(_ query: String) async throws -> [(place: Place, population: Int?)] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2 else { return [] }
 
@@ -36,7 +37,7 @@ nonisolated struct GeocodingService {
 
         let decoded = try JSONDecoder().decode(GeocodingResponse.self, from: data)
         return (decoded.results ?? []).map {
-            Place(
+            (Place(
                 name: $0.name,
                 admin1: $0.admin1,
                 country: $0.country,
@@ -44,7 +45,7 @@ nonisolated struct GeocodingService {
                 latitude: $0.latitude,
                 longitude: $0.longitude,
                 timezone: $0.timezone
-            )
+            ), $0.population)
         }
     }
 }
@@ -60,9 +61,10 @@ private struct GeocodingResponse: Decodable {
         let countryCode: String?
         let admin1: String?
         let timezone: String?
+        let population: Int?
 
         enum CodingKeys: String, CodingKey {
-            case name, latitude, longitude, country, admin1, timezone
+            case name, latitude, longitude, country, admin1, timezone, population
             case countryCode = "country_code"
         }
     }

@@ -7,20 +7,26 @@
 //   • US (CONUS): the Iowa Environmental Mesonet (IEM) — observed NEXRAD
 //     composite (N0Q) for the past ~12h, and HRRR simulated-reflectivity
 //     forecast for the next ~12h. Both are real-radar-detailed 3 km tiles.
-//   • Elsewhere: RainViewer global radar (observed, ~past 2h) as a fallback.
-//
-//  All frames are XYZ tile layers, so nothing here touches Open-Meteo (the main
-//  app's API) and a radar session can't rate-limit the rest of the app.
+//   • Elsewhere, and in the US when IEM isn't answering: RainViewer global
+//     radar (observed, ~past 2h). It allows each address only so many requests
+//     a minute, so its frames use big tiles. It has no hours ahead, so those
+//     are painted from the forecast model (see RadarForecast).
 //
 
 import Foundation
 import CoreLocation
 
-/// One time-step of the radar timeline — an XYZ tile template ({z}/{x}/{y}).
+/// One time-step of the radar timeline — an XYZ tile template ({z}/{x}/{y}),
+/// or a grid of forecast rain to paint.
 struct RadarFrame: Identifiable {
     let time: Date
     let isForecast: Bool
     let urlTemplate: String
+    /// The size its tiles are drawn at, in points, and the deepest zoom level
+    /// the service has; closer in, that level's tiles are enlarged.
+    var tileSize: Int = 256
+    var maxZoom: Int = 10
+    var grid: RadarGrid? = nil
     var id: TimeInterval { time.timeIntervalSince1970 }
 }
 
@@ -47,12 +53,18 @@ nonisolated struct RadarService {
 
     /// `includeForecast` is false for the cheap home-screen preview (it only needs
     /// the current observed frame).
-    func buildField(center: CLLocationCoordinate2D, includeForecast: Bool = true) async throws -> RadarField {
+    func buildField(center: CLLocationCoordinate2D, includeForecast: Bool = true,
+                    isWide: Bool = false) async throws -> RadarField {
         if Self.isCONUS(center) {
-            // Pure template generation — no network here; tiles load lazily.
-            return Self.buildIEM(center: center, includeForecast: includeForecast)
+            let field = Self.buildIEM(center: center, includeForecast: includeForecast)
+            // The templates are only text: when the server behind them is down,
+            // the map would sit bare. RainViewer covers the same ground.
+            if await RadarHealth.shared.iemAnswers(probe: field.frames[field.latestObservedIndex]) {
+                return field
+            }
+            return await Self.buildRainViewer(center: center, includeForecast: includeForecast, isWide: isWide) ?? field
         }
-        guard let field = await Self.buildRainViewer(center: center) else { throw RadarError.noData }
+        guard let field = await Self.buildRainViewer(center: center, includeForecast: includeForecast, isWide: isWide) else { throw RadarError.noData }
         return field
     }
 
@@ -95,20 +107,41 @@ nonisolated struct RadarService {
 
     // MARK: - Fallback: RainViewer global observed radar
 
-    private static func buildRainViewer(center: CLLocationCoordinate2D) async -> RadarField? {
+    private static func buildRainViewer(center: CLLocationCoordinate2D,
+                                        includeForecast: Bool, isWide: Bool) async -> RadarField? {
+        async let ahead = includeForecast ? RadarForecast.shared.steps(around: center, isWide: isWide) : []
         guard let url = URL(string: "https://api.rainviewer.com/public/weather-maps.json"),
               let (data, response) = try? await URLSession.shared.data(from: url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(RVMaps.self, from: data) else { return nil }
 
         let now = Date()
-        let frames = (decoded.radar.past + (decoded.radar.nowcast ?? [])).map { f -> RadarFrame in
+        // A 512 tile covers the ground of four 256 ones, for a quarter of the
+        // requests.
+        let all = (decoded.radar.past + (decoded.radar.nowcast ?? [])).sorted { $0.time < $1.time }
+        let frames = all.map { f -> RadarFrame in
             let t = Date(timeIntervalSince1970: f.time)
-            let template = "\(decoded.host)\(f.path)/256/{z}/{x}/{y}/\(rainViewerScheme)/1_1.png"
-            return RadarFrame(time: t, isForecast: t > now, urlTemplate: template)
+            let template = "\(decoded.host)\(f.path)/512/{z}/{x}/{y}/\(rainViewerScheme)/1_1.png"
+            return RadarFrame(time: t, isForecast: t > now, urlTemplate: template,
+                              tileSize: 512, maxZoom: 7)
         }
         guard !frames.isEmpty else { return nil }
-        return RadarField(center: center, frames: frames.sorted { $0.time < $1.time })
+        #if DEBUG
+        // `-hazeRadarStill`: the newest observed frame alone, for a store
+        // screenshot that has to stay under RainViewer's request limit.
+        if ProcessInfo.processInfo.arguments.contains("-hazeRadarStill"),
+           let newest = frames.filter({ !$0.isForecast }).max(by: { $0.time < $1.time }) {
+            return RadarField(center: center, frames: [newest])
+        }
+        #endif
+        let forecast = await ahead.map {
+            RadarFrame(time: $0.time, isForecast: true, urlTemplate: "",
+                       tileSize: 512, maxZoom: 7, grid: $0.grid)
+        }
+        // The forecast takes over where the radar's own frames end.
+        let newest = frames.map(\.time).max() ?? now
+        return RadarField(center: center,
+                          frames: frames + forecast.filter { $0.time > max(newest, now) })
     }
 
     // MARK: - Helpers
@@ -133,5 +166,38 @@ nonisolated struct RadarService {
     private struct RVFrame: Decodable {
         let time: TimeInterval
         let path: String
+    }
+}
+
+/// Whether the US radar server is up, asked with one tile and remembered for a
+/// while, so the preview card and the full map don't each ask.
+private actor RadarHealth {
+    static let shared = RadarHealth()
+
+    private var answer: (isUp: Bool, asked: Date)?
+    private var asking: Task<Bool, Never>?
+
+    func iemAnswers(probe frame: RadarFrame) async -> Bool {
+        if let answer, Date().timeIntervalSince(answer.asked) < (answer.isUp ? 600 : 120) {
+            return answer.isUp
+        }
+        if let asking { return await asking.value }
+        // One mid-continent tile; every US frame is cut from the same layers.
+        let address = frame.urlTemplate
+            .replacingOccurrences(of: "{z}", with: "4")
+            .replacingOccurrences(of: "{x}", with: "3")
+            .replacingOccurrences(of: "{y}", with: "6")
+        guard let url = URL(string: address) else { return true }
+        let task = Task<Bool, Never> {
+            let request = URLRequest(url: url, timeoutInterval: 4)
+            guard let (_, response) = try? await URLSession.shared.data(for: request),
+                  let http = response as? HTTPURLResponse else { return false }
+            return http.statusCode < 500 && http.statusCode != 429
+        }
+        asking = task
+        let isUp = await task.value
+        asking = nil
+        answer = (isUp, Date())
+        return isUp
     }
 }

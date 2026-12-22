@@ -51,8 +51,8 @@ nonisolated enum Voice {
     /// The sample line under the Settings toggle and on the onboarding page,
     /// so the choice is made by reading it rather than by guessing.
     var specimen: String {
-        pick("Sun through drifting cloud, heading for 72° by 4 PM.",
-             whimsy: "Clouds wandering past the sun, working up to 72° by 4 PM.")
+        pick("Sun and cloud, reaching 72° by 4 PM.",
+             whimsy: "The sun and the clouds are taking turns, with 72° on the way by 4 PM.")
     }
 
     /// The rain alert as it actually arrives, title then body, since the

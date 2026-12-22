@@ -192,3 +192,59 @@ struct SunriseEveningTests {
         }
     }
 }
+
+// MARK: - Storms that clear in time
+
+@Suite("A storm clearing before sunset")
+struct ClearingStormTests {
+    /// Thunderstorms until `ends`, then the sky they leave behind. Sunset is
+    /// at 8:04 PM.
+    private func rating(stormEnds ends: Int, lowAfter: Double = 20, highAfter: Double = 85,
+                        rainBefore: Double = 85) -> SunQuality.Rating? {
+        let (dry, event) = skyBundle(high: highAfter, mid: 40, low: lowAfter, humidity: 84)
+        let hours = dry.hourly.enumerated().map { index, point in
+            guard (14..<ends).contains(index) else { return point }
+            var wet = HourPoint(date: point.date, temperature: 74, apparentTemperature: 76, code: 95, isDay: true,
+                                precipitationProbability: rainBefore, precipitation: 4, windSpeed: 14,
+                                windDirection: 250, humidity: 94, uvIndex: 0)
+            wet.cloudCoverHigh = 100; wet.cloudCoverMid = 95; wet.cloudCoverLow = 85
+            wet.visibility = 9_000
+            return wet
+        }
+        let bundle = WeatherBundle(place: dry.place, timezone: dry.timezone, current: dry.current,
+                                   hourly: hours, daily: dry.daily, airQuality: nil, fetchedAt: dry.fetchedAt)
+        return SunQuality.rate(kind: .sunset, at: event, in: bundle)
+    }
+
+    @Test("One that leaves an hour before is among the best there are")
+    func clearsInTime() throws {
+        let rating = try #require(rating(stormEnds: 19))
+        #expect(rating.score >= 80)
+        #expect(rating.clearing >= 0.5)
+    }
+
+    @Test("One still going at sunset is not")
+    func tooLate() throws {
+        #expect(try #require(rating(stormEnds: 23)).score < 25)
+    }
+
+    @Test("Nor is one that leaves low cloud over the horizon")
+    func blockedHorizon() throws {
+        #expect(try #require(rating(stormEnds: 19, lowAfter: 90)).score < 25)
+    }
+
+    @Test("A dry afternoon under the same sky earns nothing extra")
+    func dryDay() throws {
+        #expect(try #require(rating(stormEnds: 19, rainBefore: 5)).clearing == 0)
+    }
+
+    @Test("A small change in the forecast moves the score by a little")
+    func steady() throws {
+        for low in stride(from: 20.0, through: 90, by: 2) {
+            let a = try #require(rating(stormEnds: 19, lowAfter: low)).score
+            let b = try #require(rating(stormEnds: 19, lowAfter: low + 2)).score
+            #expect(abs(a - b) <= 8)
+            #expect(b <= a)
+        }
+    }
+}

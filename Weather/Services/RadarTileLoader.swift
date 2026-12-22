@@ -16,7 +16,6 @@
 //
 
 import Foundation
-import MapKit
 import Network
 
 /// Watches the current network path. A full radar timeline is around 35 MB of
@@ -41,25 +40,6 @@ nonisolated final class NetworkConditions: @unchecked Sendable {
     var isConstrained: Bool { lock.withLock { constrained } }
 }
 
-/// A tile coordinate, in a value type that's safe to hand between actors.
-nonisolated struct RadarTilePath: Hashable {
-    let x: Int
-    let y: Int
-    let z: Int
-
-    /// The scale factor is dropped: the tile templates carry no {scale}, so it
-    /// can't change which tile is fetched.
-    init(_ path: MKTileOverlayPath) {
-        x = path.x
-        y = path.y
-        z = path.z
-    }
-
-    var overlayPath: MKTileOverlayPath {
-        MKTileOverlayPath(x: x, y: y, z: z, contentScaleFactor: 1)
-    }
-}
-
 /// In-memory store of downloaded tile PNGs, shared by the prefetcher and the
 /// overlays. An empty entry records a tile the server *definitively* doesn't
 /// have (a 404 or an empty body), so a real hole in the radar isn't
@@ -80,8 +60,6 @@ nonisolated final class RadarTileStore: @unchecked Sendable {
         cache.setObject(data as NSData, forKey: url as NSURL, cost: max(data.count, 1))
     }
 }
-
-nonisolated enum RadarTileError: Error { case unavailable }
 
 /// Downloads tiles, collapsing duplicate requests for the same URL so a
 /// prefetch and an on-screen draw of the same tile share one download.
@@ -106,15 +84,72 @@ actor RadarTileFetcher {
         return URLSession(configuration: config)
     }()
 
+    // MARK: RainViewer's allowance
+
+    /// RainViewer counts requests per address per minute and refuses the rest
+    /// with a 429. A refused tile is one MapKit asks for again at once, so
+    /// without a budget one busy map turns into thousands of refusals and
+    /// never draws anything.
+    private var sent: [Date] = []
+    private var pausedUntil = Date.distantPast
+    /// Under the documented hundred a minute, until its replies say more.
+    private var allowance = 90
+
+    private static func isMetered(_ url: URL) -> Bool {
+        url.host()?.hasSuffix("rainviewer.com") == true
+    }
+
+    /// Returns when there is room in this minute's allowance for one more.
+    private func waitForTurn() async {
+        while true {
+            let now = Date()
+            sent.removeAll { now.timeIntervalSince($0) >= 60 }
+            var wait = pausedUntil.timeIntervalSince(now)
+            if sent.count >= allowance, let oldest = sent.first {
+                wait = max(wait, 60 - now.timeIntervalSince(oldest))
+            }
+            guard wait > 0 else {
+                sent.append(now)
+                return
+            }
+            try? await Task.sleep(for: .seconds(min(wait, 5) + 0.05))
+        }
+    }
+
+    /// Reads the allowance off a reply, and holds everything after a refusal.
+    private func note(_ http: HTTPURLResponse) {
+        if let limit = http.value(forHTTPHeaderField: "x-ratelimit-limit").flatMap(Int.init), limit > 0 {
+            allowance = min(max(limit * 6 / 10, 30), 240)
+        }
+        if http.statusCode == 429 {
+            let asked = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 15
+            pausedUntil = max(pausedUntil, Date().addingTimeInterval(min(max(asked, 1), 60)))
+        }
+    }
+
+    /// One tile from the network, in turn where the service meters requests.
+    private func download(_ url: URL) async throws -> (Data, URLResponse) {
+        guard Self.isMetered(url) else { return try await session.data(from: url) }
+        var tries = 0
+        while true {
+            await waitForTurn()
+            let (data, response) = try await session.data(from: url)
+            tries += 1
+            guard let http = response as? HTTPURLResponse else { return (data, response) }
+            note(http)
+            if http.statusCode != 429 || tries >= 3 { return (data, response) }
+        }
+    }
+
     func data(for url: URL) async -> Data? {
         if let cached = RadarTileStore.shared.data(for: url) {
             return cached.isEmpty ? nil : cached
         }
         if let existing = inFlight[url] { return await existing.value }
 
-        let task = Task<Data?, Never> { [session] in
+        let task = Task<Data?, Never> {
             do {
-                let (data, response) = try await session.data(from: url)
+                let (data, response) = try await self.download(url)
                 guard let http = response as? HTTPURLResponse else { return nil }
                 // A 404 or a well-formed empty body is the server saying "no
                 // tile here" — remember that so the hole isn't re-fetched.
@@ -162,6 +197,10 @@ final class RadarPrefetcher {
     /// it rather than pulling the whole timeline.
     var playbackIndex = 0
 
+    /// The frame whose picture is really on the map. Playback waits for it, so
+    /// the clock can never name an hour the map isn't showing.
+    @ObservationIgnored var onScreen: Int?
+
     /// How many tiles of one frame download at a time — sized to land a whole
     /// frame inside playback's 0.5 s step (see the session's connection limit).
     private var concurrentTiles: Int { NetworkConditions.shared.isConstrained ? 6 : 20 }
@@ -180,6 +219,7 @@ final class RadarPrefetcher {
     func arm() {
         cancel()
         readyFrames = []
+        onScreen = nil
         signature = nil
         hasStarted = false
         isActive = true
@@ -216,7 +256,9 @@ final class RadarPrefetcher {
                 guard let limit = self?.concurrentTiles else { return }
                 await Self.fetch(urls[index], limit: limit)
                 if Task.isCancelled { return }
-                self?.readyFrames.insert(index)
+                // A frame most of whose tiles never came isn't one to show.
+                let missing = urls[index].count { RadarTileStore.shared.data(for: $0) == nil }
+                if missing * 2 <= urls[index].count { self?.readyFrames.insert(index) }
             }
         }
     }
@@ -254,42 +296,6 @@ final class RadarPrefetcher {
                 guard !Task.isCancelled, let url = pending.next() else { continue }
                 group.addTask { _ = await RadarTileFetcher.shared.data(for: url) }
             }
-        }
-    }
-}
-
-/// A tile overlay that draws from the app's own cache, and reports the tile
-/// paths MapKit asks for so the prefetcher knows exactly what to download.
-nonisolated final class RadarTileOverlay: MKTileOverlay {
-    /// Set on the frame overlays of the animated map only; nil for the static
-    /// home-screen preview, which has nothing to prefetch. Immutable on
-    /// purpose: `loadTile` runs on MapKit's background queues, so safe
-    /// publication has to come from initialization, not call-site ordering.
-    let onRequest: (@MainActor (RadarTilePath) -> Void)?
-
-    init(urlTemplate: String?, onRequest: (@MainActor (RadarTilePath) -> Void)? = nil) {
-        self.onRequest = onRequest
-        super.init(urlTemplate: urlTemplate)
-    }
-
-    override func loadTile(at path: MKTileOverlayPath,
-                           result: @escaping (Data?, (any Error)?) -> Void) {
-        let url = url(forTilePath: path)
-
-        if let onRequest {
-            let recorded = RadarTilePath(path)
-            Task { @MainActor in onRequest(recorded) }
-        }
-
-        if let cached = RadarTileStore.shared.data(for: url) {
-            result(cached.isEmpty ? nil : cached,
-                   cached.isEmpty ? RadarTileError.unavailable : nil)
-            return
-        }
-
-        Task {
-            let data = await RadarTileFetcher.shared.data(for: url)
-            result(data, data == nil ? RadarTileError.unavailable : nil)
         }
     }
 }

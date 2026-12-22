@@ -9,7 +9,7 @@
 
 import Foundation
 
-enum USStates {
+nonisolated enum USStates {
     /// Expand a US state code to its full name. Leaves anything else untouched
     /// (non-US, already-full names, nil).
     static func expand(_ value: String?, countryCode: String?) -> String? {

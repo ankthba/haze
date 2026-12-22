@@ -1,6 +1,6 @@
 # Haze: App Store Connect metadata
 
-Paste these into App Store Connect → your app → the **3.0** version page.
+Paste these into App Store Connect → your app → the **3.1** version page.
 
 ## Name (max 30)
 Haze
@@ -21,7 +21,7 @@ Accurate, no-nonsense data: forecasts calibrated in the US against the National 
 
 Features
 - Current conditions with feels-like, daily high/low, and a living sky that matches the exact moment
-- Live precipitation radar: scrub back through 12 hours of observed radar and ahead through the next 12 of forecast
+- Live precipitation radar: scrub back through observed radar (12 hours in the US, about 2 elsewhere) and ahead through the next 12 hours of forecast
 - Hourly forecast and a 72-hour temperature trend you can scrub by dragging your finger
 - 10-day outlook, with a full hour-by-hour breakdown a tap away on any day
 - Sunrise and sunset quality ratings, with optional alerts when a beautiful one is on the way
@@ -36,6 +36,37 @@ Features
 Haze is built to be quiet and beautiful. Weather you actually enjoy looking at.
 
 Weather data by Open-Meteo.
+
+## What's New (release notes for 3.1)
+Haze 3.1 has a new engine under every sky.
+
+The sky engine. The sky is no longer a picture or a loop. Haze now draws it live on your device's graphics chip, from the current reading: how much cloud there is, how thick the fog is, how high the sun stands. Each place gets its own clouds each day, and dusk moves through its colors as the sun goes down.
+
+The weather engine. Rain, snow and hail are simulated, and they land on what's on your screen. Drops splash on the glass, gather along the edge and drip. Snow piles into uneven drifts, then breaks loose, slides off and heaps on whatever is below. Hailstones come to rest where they stop. When lightning strikes, it lights the rain nearest you.
+
+Built for speed. Rain and snow fall at up to 120 frames a second on ProMotion iPhones, and everything slows to save power when the sky is calm.
+
+Nothing cuts. When the weather turns, the sky eases from one reading to the next. Switch cities and you fly from one sky into the other, from day into night.
+
+Liquid Glass. Cards, controls and sheets now sit on glass, with the sky moving behind them.
+
+Sunrise and sunset. Each has a new page with its score, the best minutes to look, which way to face and the sky you can expect. The colors are worked out from the sun's angle and the haze in the air. Haze also recognizes a storm that clears just in time, the kind that brings the most dramatic sunsets.
+
+Shooting stars. On a clear night, one crosses the sky every now and then.
+
+A better daily brief. Rewritten in both voices to tell you what matters, like when the rain starts and when it stops.
+
+Smoother radar. Rain moves smoothly from the hours just gone into a forecast for the next twelve, and the map no longer flickers.
+
+Smarter search. Misspell a city and Haze still finds it. Postcodes, airports and parks work too, and your saved places now show their weather.
+
+Share the day. Send today's forecast as a picture, set under that city's own sky.
+
+Five new icons. Day, sunset, dawn, night and snow, each made from the app's own sky, with dark, clear and tinted versions.
+
+Also new: widgets wear the same clouds as the app, severe weather advisories are laid out in clear sections, and the welcome and loading screens are redesigned. You can reopen What's New from Settings any time.
+
+And underneath it all, the same forecast you rely on: readings from real weather stations, live radar, and in the US, the National Blend of Models.
 
 ## What's New (release notes for 3.0)
 Haze 3.0 comes to every screen you own.
@@ -53,6 +84,19 @@ Numbers that agree everywhere: the main screen, the hourly forecast, your saved 
 Accuracy fixes: sunrise, sunset and every hour after a clock change are no longer an hour off. Alerts fire in your city's own time. Rain timing is no longer 15 minutes late, and snow totals use your chosen unit.
 
 Controls stay readable over the daytime radar map, and the weather summary no longer promises rain while it's already raining.
+
+## In-App Event (3.0 launch)
+Media: AppStoreScreenshots/InAppEvent (card 3840x2160, details page 2160x3840): the real app on iPhone, iPad, Mac, iPhone Duo and Apple Watch, dawn to night from left to right, grouped on the night sky.
+
+Reference name (max 64): Haze 3.0 launch: Mac, iPad, Apple Watch, iPhone Duo
+Event name (max 30, title case): Every Screen, One Forecast
+Short description (max 50): Now on Mac, iPad, Apple Watch and iPhone Duo.
+Long description (max 120): Haze comes to Mac, iPad, Apple Watch and iPhone Duo, with the same beauty, simplicity and numbers on every screen.
+Badge: Major Update
+Purpose: Appropriate for all users
+Priority: High
+Deep link: none (the app has no URL scheme; the event opens the app)
+Dates: start once the Mac app is approved (the copy names it); end up to 31 days later; publish date the same as the start.
 
 ## What's New (release notes for 2.1)
 Haze 2.1 has an array of bug fixes and improvements.

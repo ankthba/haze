@@ -255,9 +255,14 @@ struct SkyBackground: View {
     /// The sky as it is, without the scrim that deepens it for white type to
     /// be read over: for the icons, which carry one word and no small print.
     let bare: Bool
+    /// What carries a live sky along: the app's one, unless a page has a sky
+    /// of its own (What's New).
+    let stage: SkyStage
 
     init(condition: WeatherCondition, now: Date, sunrise: Date?, sunset: Date?,
-         scene: SkyScene? = nil, live: Bool = false, hold: Bool = false, bare: Bool = false) {
+         scene: SkyScene? = nil, live: Bool = false, hold: Bool = false, bare: Bool = false,
+         stage: SkyStage = .shared) {
+        self.stage = stage
         self.bare = bare
         self.live = live
         self.hold = hold
@@ -309,7 +314,7 @@ struct SkyBackground: View {
             // sky only drifts, so it rests at thirty.
             let quick = turning || scene?.hasFall == true || (scene?.storm ?? 0) > 0
             FrameTimeline(fast: quick, paused: still || weatherPaused) { date in
-                let frame = SkyStage.shared.frame(look: look, scene: scene, hold: hold,
+                let frame = stage.frame(look: look, scene: scene, hold: hold,
                                                   at: date, still: still)
                 sky(frame.look) {
                     if frame.scene != nil {
@@ -318,13 +323,24 @@ struct SkyBackground: View {
                     }
                 }
             }
+            .overlay {
+                if !still, !weatherPaused, let stars = scene?.stars, stars > 0.35 {
+                    ShootingStars(stars: stars).ignoresSafeArea()
+                }
+            }
             .task(id: SkyTarget(look: look, scene: scene)) {
                 turning = true
                 try? await Task.sleep(for: .seconds(SkyStage.flight + 0.4))
                 if !Task.isCancelled { turning = false }
             }
         } else {
-            sky(look) { EmptyView() }
+            sky(look) {
+                // One moment of the weather, for a picture of the page.
+                if let scene {
+                    SkyWeatherLayer(frame: SkyStage.Frame(look: look, scene: scene),
+                                    date: SkyWeatherLayer.epoch.addingTimeInterval(12), still: false)
+                }
+            }
                 .animation(.easeInOut(duration: 1.1), value: look)
         }
     }

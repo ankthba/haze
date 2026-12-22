@@ -112,6 +112,10 @@ struct RadarView: View {
                              prefetcher: prefetcher,
                              isInteractive: true,
                              resetToken: resetToken,
+                             // Playing, each frame turns into the next for as
+                             // long as it lasts, so the rain never stops
+                             // moving; under a finger it keeps up instead.
+                             dissolve: UIPrefs.shared.reduceMotion ? nil : (isScrubbing ? 0.12 : 0.5),
                              onCameraMoved: { cameraMoved = $0 })
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -249,13 +253,18 @@ struct RadarView: View {
                         .font(.serif(size: 30))
                         .foregroundStyle(.white)
                         .contentTransition(.numericText())
+                        // "11:30 AM" on two lines would make the bar jump.
+                        .lineLimit(1)
+                        .fixedSize()
                     Text(relativeLabel(for: frame))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .font(.serif(.footnote, weight: .medium))
                         .tracking(0.5)
                         .foregroundStyle(frame.isForecast ? accent : .white.opacity(0.55))
                 }
                 Spacer()
-                IntensityLegend()
+                IntensityLegend(isRainViewer: currentFrame?.tileSize == 512)
             }
 
             HStack(spacing: 16) {
@@ -303,6 +312,13 @@ struct RadarView: View {
     private func advance() {
         guard isPlaying, !isScrubbing, frames.count > 1 else { return }
 
+        // Stepping on would throw away the picture still being made for this
+        // hour, and on a slow device no hour would ever get one.
+        if prefetcher.isActive, prefetcher.onScreen != frameIndex, stallTicks < 12 {
+            stallTicks += 1
+            return
+        }
+
         if frameIndex >= frames.count - 1 {
             // Linger on the latest forecast frame — that's the point of interest —
             // then loop back to the start.
@@ -346,7 +362,8 @@ struct RadarView: View {
     private func load() async {
         failed = false
         do {
-            let result = try await service.buildField(center: place.coordinate)
+            let result = try await service.buildField(center: place.coordinate,
+                                                      isWide: onClose != nil)
             prefetcher.arm()
             field = result
             // Open on the latest observed (real-radar) frame, ~now; playback then
@@ -363,7 +380,7 @@ struct RadarView: View {
         let minutes = Int((frame.time.timeIntervalSinceNow / 60).rounded())
         if abs(minutes) <= 30 { return "Now" }
         let hours = Int((Double(minutes) / 60).rounded())
-        return hours < 0 ? "\(-hours) hr ago" : "+\(hours) hr"
+        return hours < 0 ? "\(-hours) hr ago" : "+\(hours) hr forecast"
     }
 }
 
@@ -454,10 +471,17 @@ private struct RadarTimeline: View {
 // MARK: - Intensity legend
 
 private struct IntensityLegend: View {
+    /// The two radar services draw in different inks.
+    let isRainViewer: Bool
+
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             LinearGradient(
-                colors: [Color(hex: 0x04E9E7), Color(hex: 0x019FF4), Color(hex: 0x02C502),
+                colors: isRainViewer
+                    ? [Color(hex: 0x88D4E6), Color(hex: 0x1AA3E0), Color(hex: 0x005588),
+                       Color(hex: 0xFFE01A), Color(hex: 0xFF9900), Color(hex: 0xFF4400),
+                       Color(hex: 0xC10000)]
+                    : [Color(hex: 0x04E9E7), Color(hex: 0x019FF4), Color(hex: 0x02C502),
                          Color(hex: 0xFDF802), Color(hex: 0xFD9500), Color(hex: 0xFD0000),
                          Color(hex: 0xF800FD)],
                 startPoint: .leading, endPoint: .trailing

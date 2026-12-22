@@ -6,10 +6,11 @@
 //  numeral, the brief, the next sun events) holds the left page while the cards
 //  scroll on the right, so the temperature never scrolls away from you. On an
 //  iPhone Duo opened like a book the spread is the book: the hero fills the
-//  near page and the gutter is the hinge. In a narrower window it folds back
-//  into the single column the iPhone uses. The floating controls at the top
-//  are the iPhone's: the locations button (here it folds the column away),
-//  the advisory pill, radar, and settings.
+//  near page and the gutter is the hinge; when a panel takes the far page,
+//  the near one carries the whole page as a column. In a narrower window it
+//  folds back into the single column the iPhone uses. The floating controls
+//  at the top are the iPhone's: the locations button (here it folds the
+//  column away), the advisory pill, radar, and settings.
 //
 
 import SwiftUI
@@ -35,7 +36,7 @@ struct MacDetail: View {
             switch viewModel.phase {
             case .idle where viewModel.bundle == nil,
                  .loading where viewModel.bundle == nil:
-                MacLoadingView(source: viewModel.effectiveSource)
+                MacLoadingView(place: viewModel.selectedPlace)
             case .failed(let message) where viewModel.bundle == nil:
                 MacErrorView(message: message) {
                     Task { await viewModel.bootstrap() }
@@ -48,7 +49,7 @@ struct MacDetail: View {
                                    selectedDay: $selectedDay)
                         .transition(.opacity)
                 } else {
-                    MacLoadingView(source: viewModel.effectiveSource)
+                    MacLoadingView(place: viewModel.selectedPlace)
                 }
             }
         }
@@ -180,10 +181,10 @@ struct MacWeatherPage: View {
                 spread(heroWidth: hinge)
             } else if hinge != nil {
                 // Only the near page is left, with a panel open on the far
-                // one: the hero holds still where it was, as the left page
-                // of a book does when you turn the right, instead of
-                // reflowing into a column.
-                hero
+                // one: it carries the whole page as one column, so the
+                // hourly, the trend and the ten days are still a scroll away
+                // while the radar or settings stand open beside them.
+                column
             } else if geo.size.width >= Self.spreadMinimumWidth {
                 spread(heroWidth: Self.heroWidth)
             } else {

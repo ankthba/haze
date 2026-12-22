@@ -324,8 +324,8 @@ extension Font {
         return "EBGaramondLF-Regular"
     }
 
-    /// Instrument Serif, kept solely for oversized display numerals (the hero
-    /// temperature) where Garamond's proportions feel too bookish.
+    /// Instrument Serif: large numerals and the haze wordmark, nothing else.
+    /// Words are always set in EB Garamond, titles included.
     static func displaySerif(size: CGFloat) -> Font {
         .custom("InstrumentSerif-Regular", size: size * UIPrefs.shared.textScale,
                 relativeTo: .largeTitle)

@@ -53,13 +53,6 @@ nonisolated struct Place: Codable, Identifiable, Hashable {
     var subtitle: String {
         [admin1, country].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
     }
-
-    var flag: String {
-        guard let code = countryCode, code.count == 2 else { return "" }
-        return code.uppercased().unicodeScalars.reduce("") { acc, scalar in
-            acc + String(UnicodeScalar(127397 + scalar.value)!)
-        }
-    }
 }
 
 nonisolated private extension Double {

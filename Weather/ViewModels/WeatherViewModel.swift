@@ -107,7 +107,6 @@ final class WeatherViewModel {
     }
 
     private let weatherService = WeatherService()
-    private let geocoder = GeocodingService()
     let locationManager = LocationManager()
 
     private(set) var phase: Phase = .idle
@@ -324,6 +323,17 @@ final class WeatherViewModel {
         didSet { UserDefaults.standard.set(hasOnboarded, forKey: Self.onboardedKey) }
     }
 
+    /// The What's New page is up.
+    var showsWhatsNew = false
+
+    /// Once there's a forecast to stand over: shows what an update brought,
+    /// the first time the app is opened after it. Someone new to the app has
+    /// just had the intro, so there is nothing to call new.
+    func offerWhatsNew() {
+        guard WhatsNew.isUnseen, hasOnboarded else { return }
+        showsWhatsNew = true
+    }
+
     var timeFormat: TimeFormat {
         didSet {
             guard oldValue != timeFormat else { return }
@@ -534,7 +544,8 @@ final class WeatherViewModel {
 
     /// Rebuild the scheduled notifications from the on-screen device bundle.
     private func replanNotifications() {
-        guard let bundle, isShowingDeviceLocation || locationManager.isDenied else { return }
+        guard let bundle, isShowingDeviceLocation
+                || !locationManager.authorizationStatus.isAuthorizedForApp else { return }
         NotificationPlanner.refresh(bundle: bundle,
                                     usesFahrenheit: temperatureUnit == .fahrenheit)
     }
@@ -648,6 +659,7 @@ final class WeatherViewModel {
         useDeviceLocation = defaults.object(forKey: Self.deviceLocationKey) == nil
             || defaults.bool(forKey: Self.deviceLocationKey)
         hasOnboarded = defaults.bool(forKey: Self.onboardedKey)
+        if !defaults.bool(forKey: Self.onboardedKey) { WhatsNew.markSeen() }
         whimsyEnabled = defaults.bool(forKey: Self.whimsyKey)
         // A stored `.weatherNext` from before the feature was parked would
         // otherwise leave Settings describing a source the app is not using,
@@ -674,6 +686,9 @@ final class WeatherViewModel {
 
     /// Decide what to show on first launch: device location, else last/first saved place.
     func bootstrap() async {
+        // The intro asks where to begin, and says why. Starting before it's
+        // answered would put the system's location prompt over its first page.
+        guard hasOnboarded else { return }
         // Draw last session's reading straight away: the location fix and the
         // network round trip then happen under real content instead of under a
         // spinner. Anything that arrives after this replaces it in place.
@@ -700,13 +715,24 @@ final class WeatherViewModel {
         if let first = savedPlaces.first {
             await select(first)
         } else {
-            // Sensible default so the app is never empty.
-            await select(Place(name: "San Francisco", admin1: "California",
-                               country: "United States", countryCode: "US",
-                               latitude: 37.7749, longitude: -122.4194, timezone: nil))
+            // Sensible default so the app is never empty. Nobody picked it,
+            // so it isn't kept among the saved places.
+            isShowingDeviceLocation = false
+            await load(place: Place(name: "San Francisco", admin1: "California",
+                                    country: "United States", countryCode: "US",
+                                    latitude: 37.7749, longitude: -122.4194, timezone: nil),
+                       persist: false, blankOnMiss: true)
         }
         // After `select`, which clears the flag for a deliberate pick.
         isStandingInForDeviceLocation = wantedDeviceLocation
+    }
+
+    /// The intro's last page. Choosing a city means keeping to cities, so the
+    /// launch stops asking for a location that was never offered.
+    func finishIntro(keepingToCities: Bool) {
+        if keepingToCities { useDeviceLocation = false }
+        hasOnboarded = true
+        if bundle == nil { Task { await bootstrap() } }
     }
 
     /// What to draw before anything has been fetched: the cached forecast for
@@ -875,6 +901,12 @@ final class WeatherViewModel {
                 phase = .loading
             }
         }
+        #if DEBUG
+        // Holds the loading page up to be looked at.
+        if ProcessInfo.processInfo.arguments.contains("-hazeSlowLoad") {
+            try? await Task.sleep(for: .seconds(14))
+        }
+        #endif
         do {
             var result = try await weatherService.fetchForecast(
                 for: place,
@@ -958,7 +990,8 @@ final class WeatherViewModel {
     /// device widgets and the watch are only woken when what they would draw
     /// has changed.
     private func publishToWidgets(_ bundle: WeatherBundle) {
-        let followsDevice = isShowingDeviceLocation || locationManager.isDenied
+        let followsDevice = isShowingDeviceLocation
+            || !locationManager.authorizationStatus.isAuthorizedForApp
         WeatherWidgetSnapshot.publish(from: bundle,
                                       temperatureUnit: temperatureUnit,
                                       speedUnit: speedUnit,
@@ -970,12 +1003,6 @@ final class WeatherViewModel {
         // planner itself checks whether each one is enabled.
         NotificationPlanner.refresh(bundle: bundle,
                                     usesFahrenheit: temperatureUnit == .fahrenheit)
-    }
-
-    // MARK: - Search
-
-    func search(_ query: String) async -> [Place] {
-        (try? await geocoder.search(query)) ?? []
     }
 
     // MARK: - Saved places

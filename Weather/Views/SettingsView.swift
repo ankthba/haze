@@ -84,7 +84,7 @@ struct SettingsView: View {
                         accessibilityCard
                         voiceCard
                         #if os(iOS)
-                        appIconCard
+                        appIconCard.id("appIcon")
                         #endif
 
                         groupHeading("Behavior")
@@ -95,7 +95,7 @@ struct SettingsView: View {
 
                         groupHeading("About")
                         sourceCard
-                        aboutCard
+                        aboutCard.id("about")
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
@@ -117,6 +117,12 @@ struct SettingsView: View {
                 .onAppear {
                     if ProcessInfo.processInfo.arguments.contains("-scrollToNotifications") {
                         proxy.scrollTo("notifications", anchor: .top)
+                    }
+                    if ProcessInfo.processInfo.arguments.contains("-scrollToAppIcon") {
+                        proxy.scrollTo("appIcon", anchor: .center)
+                    }
+                    if ProcessInfo.processInfo.arguments.contains("-scrollToAbout") {
+                        proxy.scrollTo("about", anchor: .bottom)
                     }
                 }
             }
@@ -789,6 +795,30 @@ struct SettingsView: View {
 
                 Button {
                     Haptics.tap()
+                    if inPanel {
+                        viewModel.showsWhatsNew = true
+                    } else {
+                        dismiss()
+                        // One sheet at a time: this one leaves first.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(550))
+                            viewModel.showsWhatsNew = true
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "newspaper")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("What's new in \(WhatsNew.version)")
+                            .font(.serif(.subheadline, weight: .medium))
+                    }
+                    .foregroundStyle(.white)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.tap()
                     dismiss()
                     // Let the sheet settle before the intro takes over the screen.
                     Task {
@@ -797,7 +827,7 @@ struct SettingsView: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "sparkles")
+                        Image(systemName: "arrow.counterclockwise")
                             .font(.system(size: 12, weight: .medium))
                         Text("Replay the intro")
                             .font(.serif(.subheadline, weight: .medium))
