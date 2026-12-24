@@ -39,7 +39,9 @@ nonisolated struct WeatherService {
     private let session: URLSession = {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 15
-        config.waitsForConnectivity = true
+        // Never `waitsForConnectivity`: it holds a request that can't connect for
+        // up to a week, outside the timeout above, and the loading page with it.
+        config.timeoutIntervalForResource = 40
         return URLSession(configuration: config)
     }()
 
@@ -250,7 +252,7 @@ nonisolated struct WeatherService {
 
         let data: Data
         do {
-            let (d, response) = try await session.data(from: url)
+            let (d, response) = try await ForecastRoute.data(from: url, session: session)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw WeatherError.requestFailed
             }
@@ -329,7 +331,7 @@ nonisolated struct WeatherService {
             .init(name: "temperature_unit", value: temperatureUnit.apiValue)
         ]
         guard let url = components?.url else { throw WeatherError.badURL }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await ForecastRoute.data(from: url, session: session)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw WeatherError.requestFailed
         }

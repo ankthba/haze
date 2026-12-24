@@ -689,6 +689,7 @@ final class WeatherViewModel {
         // The intro asks where to begin, and says why. Starting before it's
         // answered would put the system's location prompt over its first page.
         guard hasOnboarded else { return }
+        Connection.shared.onUsable = { [weak self] in self?.recoverIfFailed() }
         // Draw last session's reading straight away: the location fix and the
         // network round trip then happen under real content instead of under a
         // spinner. Anything that arrives after this replaces it in place.
@@ -706,7 +707,9 @@ final class WeatherViewModel {
             // The device place resolved but its fetch failed (network blip).
             // Keep it selected while there's content on screen, because refresh()
             // recovers it when the network returns.
-            if isShowingDeviceLocation, bundle != nil { return }
+            // With nothing on screen the error page is the honest one: another
+            // city would need the same network, and isn't where they are.
+            if isShowingDeviceLocation { return }
             // Anything else here means we asked for the device location and
             // have no working page for it. Whatever is shown below is a
             // stand-in, not a choice, so it must not stick.
@@ -946,7 +949,20 @@ final class WeatherViewModel {
             // A stale request that fails must not stamp .failed over a newer
             // selection's loaded screen.
             guard selectedPlace?.id == requestedID, cacheUnits == requestedUnits else { return }
-            phase = .failed(error.localizedDescription)
+            phase = .failed(Connection.shared.problem?.message ?? error.localizedDescription)
+        }
+    }
+
+    /// Picks an empty page back up: on a network that can be used again, or on
+    /// coming back to the app. A page with a forecast has its own refresh.
+    func recoverIfFailed() {
+        guard bundle == nil, case .failed = phase else { return }
+        Task {
+            if let selectedPlace, !isShowingDeviceLocation {
+                await load(place: selectedPlace, persist: false)
+            } else {
+                await bootstrap()
+            }
         }
     }
 

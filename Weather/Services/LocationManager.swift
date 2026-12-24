@@ -31,6 +31,15 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     private var retriesLeft = 0
     private static let maxRetries = 2
 
+    /// CoreLocation promises an answer but not when, and someone is looking at
+    /// a loading page. Counted from the ask, never while the permission prompt
+    /// is up.
+    private var deadline: Task<Void, Never>?
+    private static let fixLimit: Duration = .seconds(15)
+    private static let nameLimit: Duration = .seconds(5)
+    /// What a fix is called when its city can't be looked up.
+    private static let namelessPlace = "Current Location"
+
     var authorizationStatus: CLAuthorizationStatus
     private(set) var state: State = .idle
 
@@ -77,7 +86,23 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
             if status == .notDetermined {
                 manager.requestWhenInUseAuthorization()
             } else {
-                manager.requestLocation()
+                requestFix()
+            }
+        }
+    }
+
+    private func requestFix() {
+        manager.requestLocation()
+        deadline?.cancel()
+        deadline = Task {
+            try? await Task.sleep(for: Self.fixLimit)
+            guard !Task.isCancelled, !continuations.isEmpty else { return }
+            // An hour-old fix still names the right sky.
+            if let last = manager.location, Date().timeIntervalSince(last.timestamp) < 3600 {
+                await resolvePlace(from: last)
+            } else {
+                state = .failed
+                resume(throwing: LocationError.unavailable)
             }
         }
     }
@@ -98,7 +123,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
                 // CoreLocation fires this on every launch once the delegate is
                 // set; only chase a fix when someone is actually waiting on one.
                 if status.isAuthorizedForApp, !self.continuations.isEmpty {
-                    manager.requestLocation()
+                    self.requestFix()
                 }
             }
         }
@@ -145,7 +170,7 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
 
         let geocoder = CLGeocoder()
         var place = Place(
-            name: "Current Location",
+            name: Self.namelessPlace,
             admin1: nil,
             country: nil,
             countryCode: nil,
@@ -154,9 +179,15 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
             timezone: nil
         )
 
+        // The name is a nicety; the forecast only needs the coordinates.
+        let limit = Task {
+            try? await Task.sleep(for: Self.nameLimit)
+            if !Task.isCancelled { geocoder.cancelGeocode() }
+        }
+        defer { limit.cancel() }
         if let placemark = try? await geocoder.reverseGeocodeLocation(location).first {
             place = Place(
-                name: placemark.locality ?? placemark.name ?? "Current Location",
+                name: placemark.locality ?? placemark.name ?? Self.namelessPlace,
                 // Apple returns the state as a 2-letter code (e.g. "VA"); expand
                 // it to the full name so it matches searched places ("California").
                 admin1: USStates.expand(placemark.administrativeArea,
@@ -212,7 +243,9 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     }
 
     private static func rememberedPlace(near coordinate: CLLocationCoordinate2D) -> Place? {
-        guard let stored = remembered(maxAge: rememberedMaxAge) else { return nil }
+        // One that never got its name is looked up again, not kept for the day.
+        guard let stored = remembered(maxAge: rememberedMaxAge),
+              stored.place.name != namelessPlace else { return nil }
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let there = CLLocation(latitude: stored.place.latitude, longitude: stored.place.longitude)
         return here.distance(from: there) < sameAreaMeters ? stored.place : nil
@@ -227,12 +260,14 @@ final class LocationManager: NSObject, CLLocationManagerDelegate {
     /// Drains into a local copy before resuming, so a caller that immediately
     /// requests again can't be swept into this round's resume.
     private func resume(returning place: Place) {
+        deadline?.cancel()
         let waiting = continuations
         continuations = []
         for c in waiting { c.resume(returning: place) }
     }
 
     private func resume(throwing error: Error) {
+        deadline?.cancel()
         let waiting = continuations
         continuations = []
         for c in waiting { c.resume(throwing: error) }

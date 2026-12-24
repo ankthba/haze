@@ -124,7 +124,7 @@ nonisolated struct NBMOverlay: Decodable {
             .init(name: "timezone", value: "auto")
         ]
         guard let url = components?.url,
-              let (data, response) = try? await session.data(from: url),
+              let (data, response) = try? await ForecastRoute.data(from: url, session: session),
               let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode)
         else { return nil }

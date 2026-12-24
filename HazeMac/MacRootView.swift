@@ -233,6 +233,8 @@ struct MacRootView: View {
                 #endif
                 if viewModel.bundle != nil {
                     Task { await viewModel.refresh() }
+                } else {
+                    viewModel.recoverIfFailed()
                 }
             }
             #if os(iOS)

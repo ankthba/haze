@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showSearch = false
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// The iPhone Duo's status bar column, where every control stands.
@@ -87,14 +88,20 @@ struct ContentView: View {
             switch viewModel.phase {
             case .idle where viewModel.bundle == nil,
                  .loading where viewModel.bundle == nil:
-                LoadingView(place: viewModel.selectedPlace)
+                LoadingView(place: viewModel.selectedPlace) { showSearch = true }
             case .failed(let message) where viewModel.bundle == nil:
                 ErrorView(message: message) {
                     Task { await viewModel.bootstrap() }
                 } onSearch: {
                     showSearch = true
                 } onSettings: {
-                    windows.panel = .settings
+                    // The switch that's off is the phone's, not ours.
+                    if Connection.shared.problem == .mobileDataOff,
+                       let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    } else {
+                        windows.panel = .settings
+                    }
                 }
             default:
                 if let bundle = viewModel.bundle {
@@ -143,7 +150,7 @@ struct ContentView: View {
                                value: viewModel.isShowingDeviceLocation)
                     .transition(.opacity)
                 } else {
-                    LoadingView(place: viewModel.selectedPlace)
+                    LoadingView(place: viewModel.selectedPlace) { showSearch = true }
                 }
             }
         }
@@ -247,6 +254,8 @@ struct ContentView: View {
                 consumePendingRadarIfReady()
                 if viewModel.bundle != nil {
                     Task { await viewModel.refresh() }
+                } else {
+                    viewModel.recoverIfFailed()
                 }
             }
             // Keep the background rain/alert check queued while we're away.
@@ -376,7 +385,9 @@ struct ContentView: View {
 /// `WeatherScreen` puts it.
 private struct LoadingView: View {
     let place: Place?
+    let onSearch: () -> Void
     @Environment(\.controlRailEdge) private var railEdge
+    @State private var isSlow = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -388,6 +399,26 @@ private struct LoadingView: View {
                 .padding(.top, 12 + (railEdge == nil ? 44 : 4) + 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Along with the hero's word that this is taking a while, a way on.
+        .overlay(alignment: .bottom) {
+            if isSlow {
+                Button(action: onSearch) {
+                    Text("Choose a City")
+                        .font(.serif(.body, weight: .medium))
+                        .underline()
+                        .padding(16)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.white.opacity(0.9))
+                .padding(.bottom, 24)
+                .transition(.opacity)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.4)) { isSlow = true }
+        }
         .colorScheme(.dark)
     }
 }

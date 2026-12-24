@@ -113,7 +113,7 @@ enum WidgetWeatherFetcher {
         ]
         guard let url = components?.url else { return nil }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            let (data, response) = try await ForecastRoute.data(from: url)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 return nil
             }
@@ -152,7 +152,7 @@ enum WidgetWeatherFetcher {
             .init(name: "forecast_days", value: "7")
         ]
         guard let url = components?.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
+              let (data, response) = try? await ForecastRoute.data(from: url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
         else { return nil }
         return try? JSONDecoder().decode(NBMResponse.self, from: data)

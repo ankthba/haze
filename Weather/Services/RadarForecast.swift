@@ -218,7 +218,7 @@ actor RadarForecast {
             .init(name: "forecast_minutely_15", value: "50"),
             .init(name: "timeformat", value: "unixtime")]
         guard let url = components?.url else { return [] }
-        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 12))
+        let (data, response) = try await ForecastRoute.data(from: url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { return [] }
         let places = try JSONDecoder().decode([Answer].self, from: data).map(\.minutely)
         guard places.count == points.count, let times = places.first?.time else { return [] }

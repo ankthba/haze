@@ -318,7 +318,7 @@ nonisolated enum WatchSnapshotStore {
             .init(name: "forecast_days", value: "2"),
         ]
         guard let url = components?.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
+              let (data, response) = try? await ForecastRoute.data(from: url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
         else { return nil }
         return try? JSONDecoder().decode(NBMWire.self, from: data)
@@ -357,7 +357,7 @@ nonisolated enum WatchSnapshotStore {
             .init(name: "forecast_days", value: "2"),
         ]
         guard let url = components?.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
+              let (data, response) = try? await ForecastRoute.data(from: url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
         else { return nil }
 
